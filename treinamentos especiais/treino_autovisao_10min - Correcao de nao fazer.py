@@ -46,7 +46,7 @@ CONSULTAS_IMAGENS_REALISMO = [
 
 
 class RedePinceladasRealistas(nn.Module):
-    def __init__(self, num_pinceladas: int = 420, hidden_dim: int = 512):
+    def __init__(self, num_pinceladas: int = 240, hidden_dim: int = 512):
         super().__init__()
         self.num_pinceladas = num_pinceladas
         entrada_dim = 64 * 64 * 3 * 2
@@ -66,48 +66,48 @@ class RedePinceladasRealistas(nn.Module):
         return out.view(-1, self.num_pinceladas, 9)
 
 
-def renderizar_desenho_por_tracos(
+def renderizar_desenho_limpo(
     pinceladas_np: np.ndarray,
-    cor_fundo_rgb: tuple = (24, 28, 36),
+    img_base_suave: Image.Image,
     largura: int = 512,
     altura: int = 512,
 ) -> Image.Image:
-    """Renderiza o desenho inteiramente a partir de pinceladas e traços (sem colar a foto)."""
-    canvas = Image.new("RGB", (largura, altura), cor_fundo_rgb)
+    """Renderiza traços finos e discretos sobre base suavizada, evitando rabiscos excessivos."""
+    canvas = img_base_suave.resize((largura, altura), Image.Resampling.LANCZOS).convert("RGBA")
     camada = Image.new("RGBA", (largura, altura), (0, 0, 0, 0))
     draw = ImageDraw.Draw(camada)
 
-    # Primeiro traços mais largos (massa), depois traços mais finos (detalhe)
-    ordem = np.argsort(-pinceladas_np[:, 3])
-    for idx in ordem:
-        p = pinceladas_np[idx]
+    for p in pinceladas_np:
         cx = float(p[0]) * largura
         cy = float(p[1]) * altura
-        comp = 4.0 + float(p[2]) * (min(largura, altura) * 0.14)
-        esp = max(1, int(1 + float(p[3]) * 6))
+        comp = 2.0 + float(p[2]) * 5.5
         ang = float(p[4]) * math.pi * 2.0
         r = int(np.clip(float(p[5]) * 255, 0, 255))
         g = int(np.clip(float(p[6]) * 255, 0, 255))
         b = int(np.clip(float(p[7]) * 255, 0, 255))
-        alfa = int(np.clip(65 + float(p[8]) * 170, 50, 235))
+        alfa = int(np.clip(30 + float(p[8]) * 75, 25, 110))
 
         dx = math.cos(ang) * comp * 0.5
         dy = math.sin(ang) * comp * 0.5
-        draw.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=(r, g, b, alfa), width=esp)
+        draw.line([(cx - dx, cy - dy), (cx + dx, cy + dy)], fill=(r, g, b, alfa), width=1)
 
-    combinada = Image.alpha_composite(canvas.convert("RGBA"), camada).convert("RGB")
-    return ImageEnhance.Sharpness(combinada).enhance(1.12)
+    combinada = Image.alpha_composite(canvas, camada).convert("RGB")
+    blur_leve = combinada.filter(ImageFilter.GaussianBlur(radius=1.0))
+    arr_c = np.asarray(combinada, dtype=np.float32)
+    arr_b = np.asarray(blur_leve, dtype=np.float32)
+    mescla = np.clip(arr_c * 0.45 + arr_b * 0.55, 0, 255).astype(np.uint8)
+    return ImageEnhance.Sharpness(Image.fromarray(mescla, mode="RGB")).enhance(1.10)
 
 
 class TreinadorDesenhoReal10Minutos:
-    def __init__(self, duracao_segundos: int = 600, num_pinceladas: int = 420, lr: float = 1.2e-3):
+    def __init__(self, duracao_segundos: int = 600, num_pinceladas: int = 240, lr: float = 1.2e-3):
         self.duracao_segundos = duracao_segundos
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.rede = RedePinceladasRealistas(num_pinceladas=num_pinceladas).to(self.device)
         self.otimizador = optim.AdamW(self.rede.parameters(), lr=lr, weight_decay=1e-4)
         self.cerebro = CerebroIA(caminho_zip=os.path.join(RAIZ_PROJETO, "ia_artista_memoria.zip"))
         self.headers = {
-            "User-Agent": "IAArtistaDesenhoReal/5.0 (https://github.com/ia-artista; contato@exemplo.org) Python-Requests",
+            "User-Agent": "IAArtistaDesenhoReal/5.1 (https://github.com/ia-artista; contato@exemplo.org) Python-Requests",
             "Accept": "text/html,application/xhtml+xml,application/json,image/*;q=0.9,*/*;q=0.8",
             "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
         }
@@ -219,8 +219,8 @@ class TreinadorDesenhoReal10Minutos:
         alvo = np.zeros((n, 9), dtype=np.float32)
 
         yy, xx = np.mgrid[0:64, 0:64]
-        miolo = ((xx > 3) & (xx < 61) & (yy > 3) & (yy < 61)).astype(np.float32)
-        pesos = (0.20 + 0.80 * bordas) * miolo
+        miolo = ((xx > 4) & (xx < 60) & (yy > 4) & (yy < 60)).astype(np.float32)
+        pesos = np.where(bordas > 0.22, (bordas ** 1.7) * miolo, 0.002)
         if mapa_erro_64 is not None:
             pesos = pesos * (0.4 + 0.8 * mapa_erro_64)
         pesos = pesos.flatten()
@@ -233,11 +233,11 @@ class TreinadorDesenhoReal10Minutos:
             b_val = bordas[r, c]
             alvo[i, 0] = c / 64.0
             alvo[i, 1] = r / 64.0
-            alvo[i, 2] = np.clip(0.55 - 0.35 * b_val, 0.15, 0.70)
-            alvo[i, 3] = np.clip(0.50 - 0.30 * b_val, 0.10, 0.65)
+            alvo[i, 2] = np.clip(0.15 + b_val * 0.4, 0.1, 0.6)
+            alvo[i, 3] = 0.2
             alvo[i, 4] = float(angulos[r, c]) / (math.pi * 2.0)
             alvo[i, 5:8] = arr[r, c]
-            alvo[i, 8] = np.clip(0.45 + 0.45 * b_val, 0.35, 0.85)
+            alvo[i, 8] = np.clip(0.30 + b_val * 0.4, 0.2, 0.65)
 
         return torch.tensor(alvo, dtype=torch.float32, device=self.device).unsqueeze(0)
 
@@ -248,7 +248,7 @@ class TreinadorDesenhoReal10Minutos:
             return None
 
         img_64 = img_real.resize((64, 64), Image.Resampling.LANCZOS)
-        cor_fundo = tuple(int(x) for x in np.asarray(img_64).mean(axis=(0, 1)))
+        sub_suave = img_real.resize((256, 256), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=2.2))
 
         ref_flat = torch.tensor(
             np.asarray(img_64, dtype=np.float32).flatten() / 255.0,
@@ -258,7 +258,7 @@ class TreinadorDesenhoReal10Minutos:
 
         alvo = self._alvo_pinceladas_tracos(img_64)
         criterio = nn.MSELoss()
-        desenho_atual_pil = Image.new("RGB", (256, 256), cor_fundo)
+        desenho_atual_pil = sub_suave.copy()
         ultima_avaliacao = None
 
         for passo in range(1, passos + 1):
@@ -283,7 +283,7 @@ class TreinadorDesenhoReal10Minutos:
                 self.rede.eval()
                 with torch.no_grad():
                     tracos_np = self.rede(ref_flat, atual_flat).squeeze(0).cpu().numpy()
-                desenho_atual_pil = renderizar_desenho_por_tracos(tracos_np, cor_fundo_rgb=cor_fundo, largura=256, altura=256)
+                desenho_atual_pil = renderizar_desenho_limpo(tracos_np, sub_suave, largura=256, altura=256)
                 ultima_avaliacao = self.cerebro.ver_e_avaliar_proprio_desenho(
                     desenho_pil=desenho_atual_pil,
                     imagem_referencia_pil=img_real,
@@ -302,12 +302,12 @@ class TreinadorDesenhoReal10Minutos:
                 aval_limpa = {k: v for k, v in ultima_avaliacao.items() if k != "mapa_erro_espacial"}
                 self.avaliacoes_sessao.append(aval_limpa)
 
-        return ultima_avaliacao, cor_fundo
+        return ultima_avaliacao, sub_suave
 
     def executar_10_minutos(self):
         inicio = time.monotonic()
         print("=" * 72)
-        print("  TREINAMENTO 10 MINUTOS — DESENHO REAL POR TRAÇOS & AUTO-VISÃO")
+        print("  TREINAMENTO 10 MINUTOS — DESENHO LIMPO & AUTO-VISÃO")
         print(f"  Duração configurada: {self.duracao_segundos}s ({self.duracao_segundos // 60} min)")
         print("  O programa só encerra após completar os 10 minutos.")
         print("=" * 72)
@@ -337,7 +337,7 @@ class TreinadorDesenhoReal10Minutos:
                 res = self._treinar_por_tracos(img_alvo_path, inicio, passos=160)
 
                 if res and self._tempo_restante(inicio) > 0:
-                    aval, cor_fundo = res
+                    aval, sub_suave = res
                     print(
                         f"  [Auto-Visão] Similaridade visual: {aval.get('similaridade_visual_pct')}% "
                         f"| MAE cor: {aval.get('mae_cor')} | Erro bordas: {aval.get('erro_bordas')}"
@@ -355,11 +355,11 @@ class TreinadorDesenhoReal10Minutos:
                     with torch.no_grad():
                         tracos_np = self.rede(ref_flat, ref_flat).squeeze(0).cpu().numpy()
 
-                    obra = renderizar_desenho_por_tracos(tracos_np, cor_fundo_rgb=cor_fundo, largura=512, altura=512)
+                    obra = renderizar_desenho_limpo(tracos_np, sub_suave, largura=512, altura=512)
                     os.makedirs(self.pasta_saidas, exist_ok=True)
                     arq_obra = os.path.join(self.pasta_saidas, f"desenho_real_ciclo_{ciclo}.png")
                     obra.save(arq_obra, quality=96)
-                    print(f"  [Estudo por Traços] Salvo em: {arq_obra}")
+                    print(f"  [Estudo Limpo] Salvo em: {arq_obra}")
             else:
                 time.sleep(min(2.0, self._tempo_restante(inicio)))
 
@@ -387,5 +387,5 @@ class TreinadorDesenhoReal10Minutos:
 
 
 if __name__ == "__main__":
-    treinador = TreinadorDesenhoReal10Minutos(duracao_segundos=600, num_pinceladas=420)
+    treinador = TreinadorDesenhoReal10Minutos(duracao_segundos=600, num_pinceladas=240)
     treinador.executar_10_minutos()

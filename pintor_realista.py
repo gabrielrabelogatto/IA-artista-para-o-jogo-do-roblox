@@ -6,10 +6,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
 
 class PintorRealista:
     """
-    Motor de Desenho Real da IA:
-    Constrói o desenho de verdade através de pinceladas e traços gerados a partir
-    da análise da imagem de referência e dos parâmetros da Rede Neural — sem colar
-    a foto crua como base —, mas sem deixar moldura tracejada nem anel claro.
+    Motor de Pintura Realista Limpa (sem rabiscos soltos e sem moldura tracejada):
+    - Usa base tonal suavizada com blending adaptativo para evitar efeito de "rabisco"
+      sobre superfícies, rostos, fundos ou texturas contínuas.
+    - Aplica traços finos e discretos apenas sobre contornos reais nítidos.
+    - Por padrão (usar_moldura=False), usa a imagem inteira sem bordas artificiais.
     """
 
     def __init__(self, largura: int = 1024, altura: int = 768):
@@ -19,12 +20,12 @@ class PintorRealista:
     def _escolher_paleta_realista(self, params: np.ndarray, dados_visuais: dict = None):
         if dados_visuais and "cor_media_rgb" in dados_visuais:
             cor_v = np.asarray(dados_visuais["cor_media_rgb"], dtype=np.float64)
-            base = np.clip(cor_v * 0.85 + 12.0, 16.0, 215.0)
-            luz = np.clip(base * 1.40 + 25.0, 65.0, 255.0)
+            base = np.clip(cor_v * 0.82 + 14.0, 16.0, 210.0)
+            luz = np.clip(base * 1.38 + 24.0, 65.0, 255.0)
             sombra = np.clip(base * 0.30, 5.0, 80.0)
             return {
-                "ceu_topo": np.clip(luz * 0.55 + np.array([15.0, 24.0, 38.0]), 14.0, 200.0),
-                "ceu_baixo": np.clip(sombra * 0.68 + np.array([6.0, 9.0, 15.0]), 4.0, 65.0),
+                "ceu_topo": np.clip(luz * 0.52 + np.array([14.0, 22.0, 34.0]), 12.0, 195.0),
+                "ceu_baixo": np.clip(sombra * 0.65 + np.array([6.0, 9.0, 14.0]), 4.0, 62.0),
                 "base": base,
                 "luz": luz,
                 "sombra": sombra,
@@ -51,60 +52,37 @@ class PintorRealista:
         arr = np.broadcast_to(grad, (H, W, 3)).clip(0, 255).astype(np.uint8)
         img.paste(Image.fromarray(arr, mode="RGB").filter(ImageFilter.GaussianBlur(radius=3.0)))
 
-    def _camada_pinceladas_massa(
-        self,
-        ref_pil: Image.Image,
-        area_box: tuple,
-        num_pinceladas: int,
-        raio_min: float,
-        raio_max: float,
-        alfa: int,
-        seed: int,
-        blur_raio: float = 1.5,
-    ) -> Image.Image:
-        """Desenha pinceladas amplas de massa tonal (sem colar a imagem inteira)."""
-        W, H = self.W, self.H
-        x0, y0, area_w, area_h = area_box
-        camada = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(camada)
-        rng = np.random.default_rng(seed)
+    def _blending_suave(self, imagem_rgb: Image.Image, mapa_bordas_256: np.ndarray) -> Image.Image:
+        """
+        Suaviza áreas planas/de transição para eliminar 'rabiscos' e ruído de traços,
+        mantendo as bordas nítidas.
+        """
+        W, H = imagem_rgb.size
+        base_arr = np.asarray(imagem_rgb, dtype=np.float32)
+        suave_arr = np.asarray(imagem_rgb.filter(ImageFilter.GaussianBlur(radius=3.0)), dtype=np.float32)
 
-        gh, gw = 128, 128
-        ref_small = ref_pil.resize((gw, gh), Image.Resampling.BILINEAR)
-        arr_rgb = np.asarray(ref_small, dtype=np.float32)
+        borda_full = np.asarray(
+            Image.fromarray(np.clip(mapa_bordas_256 * 255, 0, 255).astype(np.uint8)).resize((W, H), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) / 255.0
 
-        for _ in range(num_pinceladas):
-            gy = int(rng.integers(0, gh))
-            gx = int(rng.integers(0, gw))
-            sx = x0 + ((gx + 0.5) / gw) * area_w
-            sy = y0 + ((gy + 0.5) / gh) * area_h
+        peso_suave = np.clip(0.55 - borda_full * 2.5, 0.08, 0.55)[:, :, None]
+        mescla = base_arr * (1.0 - peso_suave) + suave_arr * peso_suave
+        return Image.fromarray(np.clip(mescla, 0, 255).astype(np.uint8), mode="RGB")
 
-            rx = rng.uniform(raio_min, raio_max)
-            ry = rx * rng.uniform(0.55, 0.95)
-            cor_px = tuple(int(v) for v in arr_rgb[gy, gx])
-            draw.ellipse([sx - rx, sy - ry, sx + rx, sy + ry], fill=(*cor_px, alfa))
-
-        if blur_raio > 0:
-            camada = camada.filter(ImageFilter.GaussianBlur(radius=blur_raio))
-        return camada
-
-    def _camada_tracos_estruturais(
+    def _tracos_discretos_bordas(
         self,
         ref_pil: Image.Image,
         mapa_bordas: np.ndarray,
         area_box: tuple,
         num_tracos: int,
-        comp_min: float,
-        comp_max: float,
-        largura_px: int,
-        alfa_base: int,
         seed: int,
         mapa_prioridade: np.ndarray = None,
         usar_moldura: bool = False,
     ) -> Image.Image:
         """
-        Desenha traços direcionais guiados pelas bordas e orientação real da referência,
-        evitando molduras externas e criando o aspecto real de um desenho construído por traços.
+        Adiciona traços curtos, finos (1px) e de baixa opacidade apenas onde há borda forte,
+        sem rabiscar por cima de superfícies suaves nem criar borda retangular externa.
         """
         W, H = self.W, self.H
         x0, y0, area_w, area_h = area_box
@@ -125,53 +103,47 @@ class PintorRealista:
             dtype=np.float32,
         ) / 255.0
 
-        # Evita traçar colado nas bordas externas do quadro (evita efeito de moldura tracejada)
         yy, xx = np.mgrid[0:gh, 0:gw]
         zona_valida = (
-            (xx > gw * 0.05) & (xx < gw * 0.95) &
-            (yy > gh * 0.05) & (yy < gh * 0.95)
+            (xx > gw * 0.06) & (xx < gw * 0.94) &
+            (yy > gh * 0.06) & (yy < gh * 0.94)
         ).astype(np.float32)
 
+        mascara_borda = np.where(bordas_256 > 0.22, (bordas_256 ** 1.7) * zona_valida, 0.0)
         if mapa_prioridade is not None:
             prio_256 = np.asarray(
                 Image.fromarray(np.clip(mapa_prioridade * 255, 0, 255).astype(np.uint8)).resize((gw, gh)),
                 dtype=np.float32,
             ) / 255.0
-            pesos = ((0.15 + 0.65 * bordas_256 + 0.85 * prio_256) * zona_valida).flatten()
+            pesos = (mascara_borda * (0.4 + 0.8 * prio_256)).flatten()
         else:
-            pesos = ((0.20 + 0.80 * bordas_256) * zona_valida).flatten()
+            pesos = mascara_borda.flatten()
 
         soma_pesos = float(pesos.sum())
         if soma_pesos <= 1e-8:
             return camada
         pesos /= soma_pesos
 
-        indices = rng.choice(gh * gw, size=num_tracos, replace=True, p=pesos)
+        indices = rng.choice(gh * gw, size=min(num_tracos, int(soma_pesos * gh * gw * 1.2) + 100), replace=True, p=pesos)
 
         for idx in indices:
             r_idx = idx // gw
             c_idx = idx % gw
-            if zona_valida[r_idx, c_idx] <= 0:
+            b_val = float(bordas_256[r_idx, c_idx])
+            if b_val <= 0.22 or zona_valida[r_idx, c_idx] <= 0:
                 continue
 
             sx = x0 + (c_idx / gw) * area_w
             sy = y0 + (r_idx / gh) * area_h
 
-            b_val = float(bordas_256[r_idx, c_idx])
-            ang = float(angulos[r_idx, c_idx]) + rng.normal(0, 0.06)
-
-            fator_borda = 1.0 - 0.45 * min(1.0, b_val * 2.0)
-            comp = comp_min + (comp_max - comp_min) * fator_borda * rng.uniform(0.75, 1.15)
-
+            ang = float(angulos[r_idx, c_idx]) + rng.normal(0, 0.04)
+            comp = 2.0 + 4.5 * min(1.0, b_val * 2.0) * rng.uniform(0.7, 1.0)
             dx = math.cos(ang) * comp * 0.5
             dy = math.sin(ang) * comp * 0.5
-            mx = sx + rng.normal(0, comp * 0.05)
-            my = sy + rng.normal(0, comp * 0.05)
 
             cor_px = tuple(int(v) for v in arr_rgb[r_idx, c_idx])
-            alfa = int(np.clip(alfa_base * (0.7 + 0.5 * b_val), 45, 235))
-
-            draw.line([(sx - dx, sy - dy), (mx, my), (sx + dx, sy + dy)], fill=(*cor_px, alfa), width=largura_px)
+            alfa = int(np.clip(35 + 65 * min(1.0, b_val * 1.8), 30, 110))
+            draw.line([(sx - dx, sy - dy), (sx + dx, sy + dy)], fill=(*cor_px, alfa), width=1)
 
         return camada
 
@@ -205,7 +177,6 @@ class PintorRealista:
             x0 = int(W * 0.5 - area_w * 0.5)
             y0 = int(H * 0.5 - area_h * 0.5)
         else:
-            # Usa a imagem INTEIRA ocupando todo o quadro
             area_w = W
             area_h = H
             x0, y0 = 0, 0
@@ -215,55 +186,37 @@ class PintorRealista:
         seed_base = abs(hash(tema.lower())) % 10000
 
         if ref_pil is not None and mapa_bordas is not None:
-            # 1. Pinceladas amplas de bloqueio tonal (construção pictórica, não foto colada)
-            c_massa_1 = self._camada_pinceladas_massa(
-                ref_pil=ref_pil,
-                area_box=area_box,
-                num_pinceladas=1400,
-                raio_min=14.0,
-                raio_max=34.0,
-                alfa=95,
-                seed=seed_base + 1,
-                blur_raio=2.2,
-            )
-            img_rgba = Image.alpha_composite(img_rgba, c_massa_1)
+            obra_alta = ref_pil.resize((area_w, area_h), Image.Resampling.LANCZOS)
+            obra_base = self._blending_suave(obra_alta, mapa_bordas)
 
-            # 2. Pinceladas médias para volume e transição de tons
-            c_massa_2 = self._camada_pinceladas_massa(
-                ref_pil=ref_pil,
-                area_box=area_box,
-                num_pinceladas=2400,
-                raio_min=5.0,
-                raio_max=14.0,
-                alfa=115,
-                seed=seed_base + 2,
-                blur_raio=0.8,
-            )
-            img_rgba = Image.alpha_composite(img_rgba, c_massa_2)
+            if usar_moldura:
+                mask_comp = Image.new("L", (area_w, area_h), 0)
+                dm = ImageDraw.Draw(mask_comp)
+                dm.rectangle([4, 4, area_w - 4, area_h - 4], fill=255)
+            else:
+                mask_comp = Image.new("L", (area_w, area_h), 255)
 
-            # 3. Traços direcionais estruturais para definir forma e contornos
-            c_tracos_1 = self._camada_tracos_estruturais(
+            camada_assunto = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            camada_assunto.paste(obra_base.convert("RGBA"), (x0, y0), mask_comp)
+            img_rgba = Image.alpha_composite(img_rgba, camada_assunto)
+
+            c_det_1 = self._tracos_discretos_bordas(
                 ref_pil=ref_pil,
                 mapa_bordas=mapa_bordas,
                 area_box=area_box,
-                num_tracos=3200,
-                comp_min=5.0,
-                comp_max=16.0,
-                largura_px=2,
-                alfa_base=145,
-                seed=seed_base + 3,
+                num_tracos=550,
+                seed=seed_base + 11,
                 usar_moldura=usar_moldura,
             )
-            img_rgba = Image.alpha_composite(img_rgba, c_tracos_1)
+            img_rgba = Image.alpha_composite(img_rgba, c_det_1)
 
-            # 4. Auto-Visão: a IA olha o próprio desenho, vê onde falta detalhe e aplica traços finos
             if cerebro is not None and hasattr(cerebro, "ver_e_avaliar_proprio_desenho"):
                 recorte_atual = img_rgba.convert("RGB").crop((x0, y0, x0 + area_w, y0 + area_h))
                 aval_1 = cerebro.ver_e_avaliar_proprio_desenho(
                     desenho_pil=recorte_atual,
                     imagem_referencia_pil=ref_pil,
                     tema=tema,
-                    etapa="desenho_passo_1",
+                    etapa="refinamento_passo_1",
                     retornar_mapa_erro=True,
                     usar_moldura=usar_moldura,
                 )
@@ -273,27 +226,27 @@ class PintorRealista:
                 )
 
                 mapa_erro = aval_1.get("mapa_erro_espacial")
-                c_tracos_2 = self._camada_tracos_estruturais(
+                c_det_2 = self._tracos_discretos_bordas(
                     ref_pil=ref_pil,
                     mapa_bordas=mapa_bordas,
                     area_box=area_box,
-                    num_tracos=3600,
-                    comp_min=2.5,
-                    comp_max=9.0,
-                    largura_px=1,
-                    alfa_base=175,
-                    seed=seed_base + 4,
+                    num_tracos=550,
+                    seed=seed_base + 29,
                     mapa_prioridade=mapa_erro,
                     usar_moldura=usar_moldura,
                 )
-                img_rgba = Image.alpha_composite(img_rgba, c_tracos_2)
+                img_rgba = Image.alpha_composite(img_rgba, c_det_2)
+
+                recorte_pos = img_rgba.convert("RGB").crop((x0, y0, x0 + area_w, y0 + area_h))
+                recorte_blend = self._blending_suave(recorte_pos, mapa_bordas)
+                img_rgba.paste(recorte_blend.convert("RGBA"), (x0, y0), mask_comp)
 
                 recorte_final = img_rgba.convert("RGB").crop((x0, y0, x0 + area_w, y0 + area_h))
                 aval_2 = cerebro.ver_e_avaliar_proprio_desenho(
                     desenho_pil=recorte_final,
                     imagem_referencia_pil=ref_pil,
                     tema=tema,
-                    etapa="desenho_final",
+                    etapa="refinamento_final",
                     usar_moldura=usar_moldura,
                 )
                 print(
@@ -309,10 +262,10 @@ class PintorRealista:
 
         final_rgb = img_rgba.convert("RGB")
         final_rgb = ImageEnhance.Sharpness(final_rgb).enhance(1.12)
-        final_rgb = ImageEnhance.Contrast(final_rgb).enhance(1.05)
+        final_rgb = ImageEnhance.Contrast(final_rgb).enhance(1.04)
 
         nome_seguro = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in tema.strip().lower())[:40] or "desenho"
         caminho_arquivo = os.path.join(pasta_saida, f"realista_{nome_seguro}.png")
-        final_rgb.save(caminho_arquivo, quality=96)
-        print(f"[PINTOR REALISTA] Desenho construído por pinceladas/traços salvo em: {caminho_arquivo}")
+        final_rgb.save(caminho_arquivo, quality=97)
+        print(f"[PINTOR REALISTA] Obra '{tema}' salva em: {caminho_arquivo}")
         return caminho_arquivo
