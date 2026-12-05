@@ -5,7 +5,7 @@ from pintor_realista import PintorRealista
 
 def main():
     print("=================================================================")
-    print("   IA ARTISTA — VISÃO, COMPREENSÃO, AUTO-CORREÇÃO E HIPER-REALISMO")
+    print("   IA ARTISTA — VISÃO, COMPREENSÃO, AUTO-CORREÇÃO E ARTE REALISTA")
     print("=================================================================")
 
     caminho_zip = "ia_artista_memoria.zip"
@@ -43,10 +43,16 @@ def main():
     cerebro.registrar_compreensao_elementos(elementos_info)
 
     imagens_ref = pesquisador.buscar_e_baixar_imagens(
-        consulta=f"{pedido} realistic",
+        consulta=f"{pedido} foto real alta resolução",
         pasta_destino="imagens_referencia",
         max_imagens=5
     )
+    if not imagens_ref:
+        imagens_ref = pesquisador.buscar_e_baixar_imagens(
+            consulta=pedido,
+            pasta_destino="imagens_referencia",
+            max_imagens=5
+        )
     dados_visuais = cerebro.aprender_visao_de_imagens(imagens_ref)
 
     cerebro.aprender_tema_sob_demanda(tema=pedido, docs_tema=docs_pedido, dados_visuais=dados_visuais)
@@ -65,7 +71,7 @@ def main():
 
     print("\n=================================================================")
     print("CONCLUÍDO!")
-    print(f"  -> Desenho hiper-realista gerado: {caminho_desenho}")
+    print(f"  -> Desenho gerado: {caminho_desenho}")
     print(f"  -> Cérebro preservado e atualizado em: {caminho_zip}")
     print("=================================================================")
 
