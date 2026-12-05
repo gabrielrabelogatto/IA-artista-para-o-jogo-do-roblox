@@ -45,7 +45,8 @@ class CerebroIA:
             "anatomia_baleia": {},
             "tecnicas_realismo": {},
             "elementos_compreendidos": {},
-            "analise_visual": {}
+            "analise_visual": {},
+            "historico_autovisao": []
         }
         self.modelo = RedeNeuralArtista(input_dim=136, hidden_dim=256, output_dim=48)
         self.treinada = False
@@ -110,8 +111,8 @@ class CerebroIA:
         vec = np.zeros(136, dtype=np.float32)
 
         todos_tokens = self._tokenizar(
-            " ".join(d["conteudo"] for d in self.base_conhecimento["baleias"]) + " " +
-            " ".join(d["conteudo"] for d in self.base_conhecimento["arte_realista"])
+            " ".join(d["conteudo"] for d in self.base_conhecimento.get("baleias", [])) + " " +
+            " ".join(d["conteudo"] for d in self.base_conhecimento.get("arte_realista", []))
         )
         cont = Counter(todos_tokens)
         max_c = max(cont.values()) if cont else 1
@@ -119,8 +120,8 @@ class CerebroIA:
             if idx < 128:
                 vec[idx] = cont.get(w, 0) / max_c
 
-        anat = list(self.conceitos_extraidos["anatomia_baleia"].values())
-        real = list(self.conceitos_extraidos["tecnicas_realismo"].values())
+        anat = list(self.conceitos_extraidos.get("anatomia_baleia", {}).values())
+        real = list(self.conceitos_extraidos.get("tecnicas_realismo", {}).values())
         extras = (anat + real)[:8]
         for i, val in enumerate(extras):
             vec[128 + i] = float(val)
@@ -224,10 +225,6 @@ class CerebroIA:
         print("[CÉREBRO IA] Memória e Rede Neural restauradas com sucesso!")
 
     def identificar_elementos_no_texto(self, texto: str, limite: int = 3) -> list:
-        """
-        Identifica partes visuais/anatômicas mencionadas no texto pesquisado
-        (ex.: olhos, rosto, mãos, cabelo, cauda, asas, bico) que a IA deve entender o que são.
-        """
         candidatos = [
             "olhos", "rosto", "face", "cabelo", "barba", "mãos", "braços",
             "cauda", "nadadeira", "asas", "bico", "orelhas", "pele", "corpo"
@@ -239,13 +236,63 @@ class CerebroIA:
     def registrar_compreensao_elementos(self, elementos_info: dict):
         self.conceitos_extraidos["elementos_compreendidos"] = elementos_info
 
+    def ver_e_avaliar_proprio_desenho(
+        self,
+        desenho_pil: Image.Image,
+        imagem_referencia_pil: Image.Image = None,
+        tema: str = "",
+        etapa: str = "avaliacao",
+        tamanho_comparacao: int = 96,
+    ) -> dict:
+        """
+        Funcionalidade principal de Auto-Visão da IA:
+        A IA olha para o próprio desenho que acabou de pintar e mede:
+        - Contraste e distribuição tonal (luz/sombra)
+        - Nitidez/densidade de bordas estruturais
+        - Se houver uma imagem de referência, mede também o erro de cor (MSE/MAE),
+          o erro de contornos e a similaridade visual (0% a 100%).
+        """
+        des = desenho_pil.convert("RGB").resize((tamanho_comparacao, tamanho_comparacao))
+        arr_des = np.asarray(des, dtype=np.float32) / 255.0
+        borda_des = np.asarray(des.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
+
+        contraste_proprio = float(arr_des.std())
+        densidade_bordas_propria = float(borda_des.mean())
+
+        resultado = {
+            "tema": tema,
+            "etapa": etapa,
+            "contraste_proprio": round(contraste_proprio, 4),
+            "densidade_bordas_propria": round(densidade_bordas_propria, 4),
+        }
+
+        if imagem_referencia_pil is not None:
+            ref = imagem_referencia_pil.convert("RGB").resize((tamanho_comparacao, tamanho_comparacao))
+            arr_ref = np.asarray(ref, dtype=np.float32) / 255.0
+            borda_ref = np.asarray(ref.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
+
+            mse_cor = float(np.mean((arr_ref - arr_des) ** 2))
+            mae_cor = float(np.mean(np.abs(arr_ref - arr_des)))
+            erro_bordas = float(np.mean(np.abs(borda_ref - borda_des)))
+
+            perda_combinada = 0.65 * mse_cor + 0.35 * erro_bordas
+            similaridade = float(np.clip((1.0 - min(1.0, perda_combinada * 3.2)) * 100.0, 0.0, 100.0))
+
+            resultado.update({
+                "mse_cor": round(mse_cor, 6),
+                "mae_cor": round(mae_cor, 6),
+                "erro_bordas": round(erro_bordas, 6),
+                "similaridade_visual_pct": round(similaridade, 2),
+            })
+
+        hist = self.conceitos_extraidos.setdefault("historico_autovisao", [])
+        hist.append(resultado)
+        if len(hist) > 100:
+            self.conceitos_extraidos["historico_autovisao"] = hist[-100:]
+
+        return resultado
+
     def aprender_visao_de_imagens(self, caminhos_imagens: list):
-        """
-        Analisa visualmente as imagens reais baixadas da web para extrair:
-        - Cores médias/dominantes do assunto
-        - Densidade de bordas/contornos reais (mapa de bordas)
-        - Proporção de luminosidade/contraste
-        """
         if not caminhos_imagens:
             self.conceitos_extraidos["analise_visual"] = {}
             return None
@@ -256,14 +303,16 @@ class CerebroIA:
         mapa_bordas_acum = np.zeros((128, 128), dtype=np.float32)
         cor_principal_acum = np.zeros((128, 128, 3), dtype=np.float32)
         validas = 0
+        primeira_pil = None
 
         for p in caminhos_imagens:
             try:
                 im = Image.open(p).convert("RGB")
+                if primeira_pil is None:
+                    primeira_pil = im.copy()
                 im_128 = im.resize((128, 128))
                 arr = np.asarray(im_128, dtype=np.float32)
 
-                # Mapa de bordas (FindEdges) para capturar contornos e traços reais
                 edges = im_128.convert("L").filter(ImageFilter.FIND_EDGES)
                 edge_arr = np.asarray(edges, dtype=np.float32) / 255.0
 
@@ -298,6 +347,7 @@ class CerebroIA:
             "cor_media_rgb": np.array(cor_media_rgb, dtype=np.float32),
             "densidade_bordas": float(np.mean(densidades_borda)),
             "contraste_visual": float(np.mean(contrastes)),
+            "imagem_referencia_pil": primeira_pil,
         }
 
     def aprender_tema_sob_demanda(self, tema: str, docs_tema: list, dados_visuais: dict = None):

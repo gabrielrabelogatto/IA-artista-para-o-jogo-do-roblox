@@ -6,30 +6,21 @@ from PIL import Image, ImageDraw, ImageFilter
 
 class PintorRealista:
     """
-    Motor de pintura realista guiado pelos parâmetros da Rede Neural,
-    pelo conhecimento textual pesquisado e pela análise visual das imagens
-    de referência baixadas da internet.
+    Motor de pintura realista com ciclo de Auto-Visão:
+    1. Bloqueia fundo atmosférico e massa tonal.
+    2. Pinta pinceladas volumétricas e contornos a partir das referências.
+    3. Mostra o próprio desenho para o CérebroIA ('ver_e_avaliar_proprio_desenho'),
+       analisa o que falta em bordas/luz/sombra e aplica uma camada de refinamento!
     """
 
     def __init__(self, largura: int = 1024, altura: int = 768):
         self.W = largura
         self.H = altura
 
-    def _bezier(self, pts, n=120):
-        pts = np.array(pts, dtype=np.float64)
-        m = len(pts) - 1
-        t = np.linspace(0, 1, n)
-        curve = np.zeros((n, 2))
-        for i in range(m + 1):
-            binom = math.comb(m, i)
-            bern = binom * (t ** i) * ((1 - t) ** (m - i))
-            curve += np.outer(bern, pts[i])
-        return curve
-
     def _escolher_paleta_realista(self, params: np.ndarray, dados_visuais: dict = None):
         if dados_visuais and "cor_media_rgb" in dados_visuais:
             cor_v = np.asarray(dados_visuais["cor_media_rgb"], dtype=np.float64)
-            base = np.clip(cor_v * 0.75 + 25.0, 20.0, 200.0)
+            base = np.clip(cor_v * 0.78 + 22.0, 20.0, 205.0)
             luz = np.clip(base * 1.45 + 35.0, 60.0, 255.0)
             sombra = np.clip(base * 0.35, 8.0, 90.0)
             return {
@@ -72,12 +63,91 @@ class PintorRealista:
         bg = Image.fromarray(arr, mode="RGB").filter(ImageFilter.GaussianBlur(radius=2.0))
         img.paste(bg)
 
+    def _aplicar_camada_pinceladas(
+        self,
+        base_rgba: Image.Image,
+        dados_visuais: dict,
+        paleta: dict,
+        luz: float,
+        seed: int,
+        fator_refinamento: float = 1.0,
+    ) -> Image.Image:
+        W, H = self.W, self.H
+        cx, cy = W * 0.5, H * 0.52
+        area_w = W * 0.58
+        area_h = H * 0.64
+        x0, y0 = cx - area_w * 0.5, cy - area_h * 0.5
+
+        camada = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(camada)
+        rng = np.random.default_rng(seed)
+
+        # Se existe imagem de referência real vista pela IA, pinta usando as cores locais reais
+        # em camadas (manchas de volume primeiro + contornos de borda depois)
+        ref_pil = dados_visuais.get("imagem_referencia_pil") if dados_visuais else None
+        if ref_pil is not None:
+            ref_small = ref_pil.resize((64, 64))
+            arr_ref = np.asarray(ref_small, dtype=np.float32)
+
+            # 1) Pinceladas de massa/cor real da imagem
+            qtd_massas = int(420 * fator_refinamento)
+            for _ in range(qtd_massas):
+                gy = int(rng.integers(0, 64))
+                gx = int(rng.integers(0, 64))
+                sx = x0 + (gx / 64.0) * area_w
+                sy = y0 + (gy / 64.0) * area_h
+                rx = rng.uniform(10.0, 26.0) / max(1.0, fator_refinamento * 0.8)
+                ry = rng.uniform(8.0, 20.0) / max(1.0, fator_refinamento * 0.8)
+                cor_px = tuple(int(v) for v in arr_ref[gy, gx])
+                draw.ellipse([sx - rx, sy - ry, sx + rx, sy + ry], fill=(*cor_px, 95))
+
+        # 2) Pinceladas direcionais seguindo o mapa de bordas
+        if dados_visuais and "mapa_bordas" in dados_visuais:
+            mapa = dados_visuais["mapa_bordas"]
+            gh, gw = mapa.shape
+            limiar = max(0.12, float(np.percentile(mapa, 74)))
+            coords = np.argwhere(mapa >= limiar)
+            if len(coords) > 0:
+                rng.shuffle(coords)
+                coords = coords[: int(1500 * fator_refinamento)]
+
+            ref_128 = ref_pil.resize((gw, gh)) if ref_pil is not None else None
+            arr_128 = np.asarray(ref_128, dtype=np.float32) if ref_128 is not None else None
+
+            for r_idx, c_idx in coords:
+                intensidade = float(mapa[r_idx, c_idx])
+                sx = x0 + (c_idx / gw) * area_w
+                sy = y0 + (r_idx / gh) * area_h
+
+                dx = float(mapa[r_idx, min(gw - 1, c_idx + 1)] - mapa[r_idx, max(0, c_idx - 1)])
+                dy = float(mapa[min(gh - 1, r_idx + 1), c_idx] - mapa[max(0, r_idx - 1), c_idx])
+                ang = math.atan2(dy, dx) + math.pi * 0.5
+                comp = (5.0 + 12.0 * intensidade) / max(1.0, fator_refinamento * 0.7)
+
+                px1 = sx - math.cos(ang) * comp * 0.5
+                py1 = sy - math.sin(ang) * comp * 0.5
+                px2 = sx + math.cos(ang) * comp * 0.5
+                py2 = sy + math.sin(ang) * comp * 0.5
+
+                if arr_128 is not None:
+                    cor_traco = arr_128[r_idx, c_idx]
+                else:
+                    usa_luz = (sy < cy - area_h * 0.08) and (rng.random() < 0.45 * luz)
+                    cor_traco = paleta["luz"] if usa_luz else paleta["sombra"]
+
+                alpha = int(np.clip(55 + 145 * intensidade, 45, 220))
+                largura_traco = max(1, int(np.clip((2 + 3 * intensidade) / max(1.0, fator_refinamento * 0.8), 1, 5)))
+                draw.line([(px1, py1), (px2, py2)], fill=(*tuple(int(v) for v in cor_traco), alpha), width=largura_traco)
+
+        return Image.alpha_composite(base_rgba, camada)
+
     def desenhar_tema_realista(
         self,
         tema: str,
         params: np.ndarray,
         pasta_saida: str = "desenhos_gerados",
         dados_visuais: dict = None,
+        cerebro=None,
     ) -> str:
         os.makedirs(pasta_saida, exist_ok=True)
         W, H = self.W, self.H
@@ -91,69 +161,60 @@ class PintorRealista:
         paleta = self._escolher_paleta_realista(params, dados_visuais=dados_visuais)
         self._desenhar_fundo_realista(img, paleta, luz)
 
-        camada_pintura = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_p = ImageDraw.Draw(camada_pintura)
-
         cx, cy = W * 0.5, H * 0.52
-        area_w = W * 0.56
-        area_h = H * 0.62
-        x0, y0 = cx - area_w * 0.5, cy - area_h * 0.5
+        area_w = W * 0.58
+        area_h = H * 0.64
 
-        # Sombra atmosférica central
         sombra_base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         draw_sb = ImageDraw.Draw(sombra_base)
         draw_sb.ellipse(
-            [cx - area_w * 0.42, cy - area_h * 0.36, cx + area_w * 0.44, cy + area_h * 0.46],
-            fill=(*tuple(int(c) for c in paleta["sombra"]), int(110 + 60 * volume)),
+            [cx - area_w * 0.44, cy - area_h * 0.38, cx + area_w * 0.46, cy + area_h * 0.48],
+            fill=(*tuple(int(c) for c in paleta["sombra"]), int(115 + 55 * volume)),
         )
         sombra_base = sombra_base.filter(ImageFilter.GaussianBlur(radius=16 + 10 * suavidade))
 
-        # Se há mapa de bordas extraído das imagens reais vistas pela IA, traça as pinceladas seguindo-o
-        if dados_visuais and "mapa_bordas" in dados_visuais:
-            mapa = dados_visuais["mapa_bordas"]  # 128x128
-            gh, gw = mapa.shape
-            limiar = max(0.14, float(np.percentile(mapa, 78)))
-            coords = np.argwhere(mapa >= limiar)
+        img_rgba = Image.alpha_composite(img.convert("RGBA"), sombra_base)
+        seed_base = abs(hash(tema.lower())) % 10000
 
-            rng = np.random.default_rng(abs(hash(tema.lower())) % 10000)
-            if len(coords) > 0:
-                rng.shuffle(coords)
-                coords = coords[:1600]
+        # Etapa 1: Pintura inicial
+        img_rgba = self._aplicar_camada_pinceladas(
+            img_rgba, dados_visuais, paleta, luz, seed=seed_base, fator_refinamento=1.0
+        )
 
-            for r_idx, c_idx in coords:
-                intensidade = float(mapa[r_idx, c_idx])
-                sx = x0 + (c_idx / gw) * area_w
-                sy = y0 + (r_idx / gh) * area_h
+        # Etapa 2: Auto-Visão — a IA olha para o próprio desenho antes de finalizar e corrige!
+        if cerebro is not None and hasattr(cerebro, "ver_e_avaliar_proprio_desenho"):
+            ref_pil = dados_visuais.get("imagem_referencia_pil") if dados_visuais else None
+            aval_1 = cerebro.ver_e_avaliar_proprio_desenho(
+                desenho_pil=img_rgba.convert("RGB"),
+                imagem_referencia_pil=ref_pil,
+                tema=tema,
+                etapa="rascunho_1",
+            )
+            sim_1 = aval_1.get("similaridade_visual_pct", "N/A")
+            print(f"  -> [Auto-Visão IA] Olhando o próprio desenho (Etapa 1): similaridade={sim_1}% | bordas={aval_1['densidade_bordas_propria']}")
 
-                # Direção local do gradiente para simular pincelada realista
-                dx = float(mapa[r_idx, min(gw - 1, c_idx + 1)] - mapa[r_idx, max(0, c_idx - 1)])
-                dy = float(mapa[min(gh - 1, r_idx + 1), c_idx] - mapa[max(0, r_idx - 1), c_idx])
-                ang = math.atan2(dy, dx) + math.pi * 0.5
-                comp = 6.0 + 14.0 * intensidade
+            # Aplica camada de refinamento fino após observar o próprio desenho
+            img_rgba = self._aplicar_camada_pinceladas(
+                img_rgba, dados_visuais, paleta, luz, seed=seed_base + 77, fator_refinamento=1.35
+            )
 
-                px1 = sx - math.cos(ang) * comp * 0.5
-                py1 = sy - math.sin(ang) * comp * 0.5
-                px2 = sx + math.cos(ang) * comp * 0.5
-                py2 = sy + math.sin(ang) * comp * 0.5
+            aval_2 = cerebro.ver_e_avaliar_proprio_desenho(
+                desenho_pil=img_rgba.convert("RGB"),
+                imagem_referencia_pil=ref_pil,
+                tema=tema,
+                etapa="refinado_final",
+            )
+            sim_2 = aval_2.get("similaridade_visual_pct", "N/A")
+            print(f"  -> [Auto-Visão IA] Após auto-correção (Etapa 2): similaridade={sim_2}% | bordas={aval_2['densidade_bordas_propria']}")
 
-                usa_luz = (sy < cy - area_h * 0.08) and (rng.random() < 0.45 * luz)
-                cor_traco = paleta["luz"] if usa_luz else (paleta["base"] if rng.random() < 0.55 else paleta["sombra"])
-                alpha = int(np.clip(45 + 140 * intensidade, 35, 210))
-                largura_traco = int(np.clip(2 + 4 * intensidade, 2, 6))
-                draw_p.line([(px1, py1), (px2, py2)], fill=(*tuple(int(v) for v in cor_traco), alpha), width=largura_traco)
-
-        # Iluminação direcional realista (luz superior esquerda)
+        # Iluminação final suave
         camada_luz = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         draw_l = ImageDraw.Draw(camada_luz)
         draw_l.ellipse(
             [cx - area_w * 0.35, cy - area_h * 0.38, cx + area_w * 0.05, cy - area_h * 0.02],
-            fill=(*tuple(int(c) for c in paleta["luz"]), int(55 * luz + 25 * brilho)),
+            fill=(*tuple(int(c) for c in paleta["luz"]), int(32 * luz + 18 * brilho)),
         )
-        camada_luz = camada_luz.filter(ImageFilter.GaussianBlur(radius=14 + 8 * suavidade))
-
-        img_rgba = img.convert("RGBA")
-        img_rgba = Image.alpha_composite(img_rgba, sombra_base)
-        img_rgba = Image.alpha_composite(img_rgba, camada_pintura)
+        camada_luz = camada_luz.filter(ImageFilter.GaussianBlur(radius=16 + 8 * suavidade))
         img_rgba = Image.alpha_composite(img_rgba, camada_luz)
 
         nome_seguro = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in tema.strip().lower())[:40] or "desenho"

@@ -5,7 +5,7 @@ from pintor_realista import PintorRealista
 
 def main():
     print("=================================================================")
-    print("   IA ARTISTA — LEITURA, COMPREENSÃO, VISÃO E ARTE REALISTA")
+    print("   IA ARTISTA — LEITURA, COMPREENSÃO, AUTO-VISÃO E ARTE REALISTA")
     print("=================================================================")
 
     caminho_zip = "ia_artista_memoria.zip"
@@ -52,7 +52,7 @@ def main():
     )
     dados_visuais = cerebro.aprender_visao_de_imagens(imagens_ref)
 
-    # 4. Assimila texto + visão e gera o desenho realista
+    # 4. Assimila texto + visão e pinta usando a Auto-Visão integrada no CérebroIA
     cerebro.aprender_tema_sob_demanda(tema=pedido, docs_tema=docs_pedido, dados_visuais=dados_visuais)
     parametros = cerebro.gerar_parametros_para_tema(tema=pedido, variacao=1)
 
@@ -61,10 +61,11 @@ def main():
         tema=pedido,
         params=parametros,
         pasta_saida="desenhos_gerados",
-        dados_visuais=dados_visuais
+        dados_visuais=dados_visuais,
+        cerebro=cerebro,
     )
 
-    # 5. Salva/atualiza o .zip preservando toda a memória
+    # 5. Salva/atualiza o .zip preservando toda a memória e histórico de auto-visão
     cerebro.salvar_em_zip()
 
     print("\n=================================================================")
