@@ -1,6 +1,6 @@
 requests
 beautifulsoup4
-duckduckgo-search
+ddgs
 torch
 torchvision
 numpy
