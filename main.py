@@ -3,6 +3,16 @@ from cerebro_ia import CerebroIA
 from pintor_realista import PintorRealista
 
 
+def _detectar_pedido_moldura(texto: str):
+    t = texto.lower()
+    if "sem moldura" in t or "imagem inteira" in t or "tela inteira" in t:
+        return texto.strip(), False
+    if "moldura" in t:
+        tema_limpo = t.replace("com moldura", "").replace("moldura", "").strip(" ,-")
+        return (tema_limpo or texto.strip()), True
+    return texto.strip(), False
+
+
 def main():
     print("=================================================================")
     print("   IA ARTISTA — VISÃO, COMPREENSÃO, AUTO-CORREÇÃO E ARTE REALISTA")
@@ -28,10 +38,14 @@ def main():
     else:
         print("[SISTEMA] Cérebro aprendido carregado com sucesso! Mantendo todo o conhecimento salvo.")
 
-    pedido = input("\nO que você quer que eu desenhe? ").strip()
-    if not pedido:
-        pedido = "baleia"
-        print(f"[SISTEMA] Nenhum tema digitado. Usando '{pedido}' como padrão.")
+    entrada_usuario = input("\nO que você quer que eu desenhe? ").strip()
+    if not entrada_usuario:
+        entrada_usuario = "baleia"
+        print(f"[SISTEMA] Nenhum tema digitado. Usando '{entrada_usuario}' como padrão.")
+
+    pedido, usar_moldura = _detectar_pedido_moldura(entrada_usuario)
+    modo_txt = "COM moldura" if usar_moldura else "IMAGEM INTEIRA (sem moldura)"
+    print(f"[SISTEMA] Modo de composição: {modo_txt}")
 
     docs_pedido = pesquisador.pesquisar_tema_completo(topico=pedido)
     texto_completo = " ".join(d["conteudo"] for d in docs_pedido)
@@ -53,7 +67,7 @@ def main():
             pasta_destino="imagens_referencia",
             max_imagens=5
         )
-    dados_visuais = cerebro.aprender_visao_de_imagens(imagens_ref)
+    dados_visuais = cerebro.aprender_visao_de_imagens(imagens_ref, usar_moldura=usar_moldura)
 
     cerebro.aprender_tema_sob_demanda(tema=pedido, docs_tema=docs_pedido, dados_visuais=dados_visuais)
     parametros = cerebro.gerar_parametros_para_tema(tema=pedido, variacao=1)
@@ -65,6 +79,7 @@ def main():
         pasta_saida="desenhos_gerados",
         dados_visuais=dados_visuais,
         cerebro=cerebro,
+        usar_moldura=usar_moldura,
     )
 
     cerebro.salvar_em_zip()

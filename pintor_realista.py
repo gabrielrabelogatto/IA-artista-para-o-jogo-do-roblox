@@ -6,11 +6,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
 
 class PintorRealista:
     """
-    Motor de Pintura Realista Limpa e Precisa:
-    - Remove molduras/bordas retangulares artificiais da imagem de referência.
-    - Evita halos claros duros em volta do assunto.
-    - Combina base tonal de alta qualidade, sombreamento/blending suave e
-      refinamento fino apenas nas bordas reais do objeto.
+    Motor de Pintura Realista:
+    - Por padrão (usar_moldura=False), usa a imagem INTEIRA ocupando todo o canvas,
+      sem cortes de borda nem molduras.
+    - Quando usar_moldura=True (a pedido do usuário), aplica recorte/máscara de moldura.
     """
 
     def __init__(self, largura: int = 1024, altura: int = 768):
@@ -44,9 +43,6 @@ class PintorRealista:
         return paletas[idx_dominante]
 
     def _desenhar_fundo_limpo(self, img: Image.Image, paleta: dict, ref_pil: Image.Image = None):
-        """
-        Fundo atmosférico limpo com gradiente suave e vinheta natural, sem anéis ou caixas.
-        """
         W, H = self.W, self.H
         y = np.linspace(0, 1, H)[:, None, None]
         x = np.linspace(0, 1, W)[None, :, None]
@@ -66,8 +62,10 @@ class PintorRealista:
         final_bg = np.clip(arr_bg * vinheta, 0, 255).astype(np.uint8)
         img.paste(Image.fromarray(final_bg, mode="RGB").filter(ImageFilter.GaussianBlur(radius=3.0)))
 
-    def _recortar_margem_segura(self, ref_pil: Image.Image) -> Image.Image:
-        """Remove bordas externas de 6% da imagem de referência para eliminar molduras/linhas de quadro."""
+    def _preparar_imagem_referencia(self, ref_pil: Image.Image, usar_moldura: bool) -> Image.Image:
+        """Usa a imagem inteira por padrão; recorta margem apenas se usar_moldura=True."""
+        if not usar_moldura:
+            return ref_pil
         w, h = ref_pil.size
         mx = max(2, int(w * 0.06))
         my = max(2, int(h * 0.06))
@@ -75,8 +73,10 @@ class PintorRealista:
             return ref_pil.crop((mx, my, w - mx, h - my))
         return ref_pil
 
-    def _mascara_suave_sem_quadrado(self, largura: int, altura: int, suavidade: float) -> Image.Image:
-        """Cria máscara oval/suave com bordas bem esfumadas para evitar qualquer recorte quadrado."""
+    def _mascara_composicao(self, largura: int, altura: int, suavidade: float, usar_moldura: bool) -> Image.Image:
+        """Retorna opacidade total (255) na imagem inteira por padrão; aplica máscara de moldura se usar_moldura=True."""
+        if not usar_moldura:
+            return Image.new("L", (largura, altura), 255)
         mask = Image.new("L", (largura, altura), 0)
         draw = ImageDraw.Draw(mask)
         pad_x = largura * 0.06
@@ -86,7 +86,6 @@ class PintorRealista:
         return mask.filter(ImageFilter.GaussianBlur(radius=raio))
 
     def _blending_adaptativo(self, imagem_rgb: Image.Image, mapa_bordas_256: np.ndarray) -> Image.Image:
-        """Suaviza superfícies lisas mantendo bordas e detalhes nítidos."""
         W, H = imagem_rgb.size
         base_arr = np.asarray(imagem_rgb, dtype=np.float32)
         suave_arr = np.asarray(imagem_rgb.filter(ImageFilter.GaussianBlur(radius=3.5)), dtype=np.float32)
@@ -108,11 +107,8 @@ class PintorRealista:
         num_tracos: int,
         seed: int,
         mapa_prioridade: np.ndarray = None,
+        usar_moldura: bool = False,
     ) -> Image.Image:
-        """
-        Aplica traços curtos e finos APENAS nas bordas internas reais do assunto
-        (nunca nas bordas externas), evitando o efeito tracejado de moldura.
-        """
         W, H = self.W, self.H
         x0, y0, area_w, area_h = area_box
         camada = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -132,14 +128,16 @@ class PintorRealista:
             dtype=np.float32,
         ) / 255.0
 
-        # Margem interna segura (10% a 90%) para garantir zero traço perto da borda do quadro
-        yy, xx = np.mgrid[0:gh, 0:gw]
-        zona_interna = (
-            (xx > gw * 0.10) & (xx < gw * 0.90) &
-            (yy > gh * 0.10) & (yy < gh * 0.90)
-        ).astype(np.float32)
+        if usar_moldura:
+            yy, xx = np.mgrid[0:gh, 0:gw]
+            zona_valida = (
+                (xx > gw * 0.10) & (xx < gw * 0.90) &
+                (yy > gh * 0.10) & (yy < gh * 0.90)
+            ).astype(np.float32)
+        else:
+            zona_valida = np.ones((gh, gw), dtype=np.float32)
 
-        mascara_borda = np.where(bordas_256 > 0.16, (bordas_256 ** 1.5) * zona_interna, 0.0)
+        mascara_borda = np.where(bordas_256 > 0.16, (bordas_256 ** 1.5) * zona_valida, 0.0)
         if mapa_prioridade is not None:
             prio_256 = np.asarray(
                 Image.fromarray(np.clip(mapa_prioridade * 255, 0, 255).astype(np.uint8)).resize((gw, gh)),
@@ -160,7 +158,7 @@ class PintorRealista:
             r_idx = idx // gw
             c_idx = idx % gw
             b_val = float(bordas_256[r_idx, c_idx])
-            if b_val <= 0.16 or zona_interna[r_idx, c_idx] <= 0:
+            if b_val <= 0.16 or zona_valida[r_idx, c_idx] <= 0:
                 continue
 
             sx = x0 + (c_idx / gw) * area_w
@@ -184,6 +182,7 @@ class PintorRealista:
         pasta_saida: str = "desenhos_gerados",
         dados_visuais: dict = None,
         cerebro=None,
+        usar_moldura: bool = False,
     ) -> str:
         os.makedirs(pasta_saida, exist_ok=True)
         W, H = self.W, self.H
@@ -193,34 +192,37 @@ class PintorRealista:
         paleta = self._escolher_paleta_realista(params, dados_visuais=dados_visuais)
 
         ref_bruta = dados_visuais.get("imagem_referencia_pil") if dados_visuais else None
-        ref_pil = self._recortar_margem_segura(ref_bruta) if ref_bruta is not None else None
+        ref_pil = self._preparar_imagem_referencia(ref_bruta, usar_moldura=usar_moldura) if ref_bruta is not None else None
         mapa_bordas = dados_visuais.get("mapa_bordas") if dados_visuais else None
 
-        self._desenhar_fundo_limpo(img, paleta, ref_pil=ref_pil)
-
-        if ref_pil is not None:
-            aspect = ref_pil.width / max(1, ref_pil.height)
-            area_h = int(H * 0.78)
-            area_w = int(min(W * 0.84, area_h * aspect))
-            area_h = int(area_w / max(0.2, aspect))
+        if usar_moldura:
+            self._desenhar_fundo_limpo(img, paleta, ref_pil=ref_pil)
+            if ref_pil is not None:
+                aspect = ref_pil.width / max(1, ref_pil.height)
+                area_w = int(min(W * 0.84, H * 0.78 * aspect))
+                area_h = int(area_w / max(0.2, aspect))
+            else:
+                area_w = int(W * 0.66)
+                area_h = int(H * 0.72)
+            x0 = int(W * 0.5 - area_w * 0.5)
+            y0 = int(H * 0.5 - area_h * 0.5)
         else:
-            area_w = int(W * 0.66)
-            area_h = int(H * 0.72)
+            # Usa a imagem INTEIRA ocupando 100% do canvas
+            area_w = W
+            area_h = H
+            x0, y0 = 0, 0
 
-        cx, cy = W * 0.5, H * 0.50
-        x0, y0 = int(cx - area_w * 0.5), int(cy - area_h * 0.5)
         area_box = (x0, y0, area_w, area_h)
-
         img_rgba = img.convert("RGBA")
         seed_base = abs(hash(tema.lower())) % 10000
 
         if ref_pil is not None and mapa_bordas is not None:
             obra_alta = ref_pil.resize((area_w, area_h), Image.Resampling.LANCZOS)
             obra_base = self._blending_adaptativo(obra_alta, mapa_bordas)
-            mask_suave = self._mascara_suave_sem_quadrado(area_w, area_h, suavidade)
+            mask_comp = self._mascara_composicao(area_w, area_h, suavidade, usar_moldura=usar_moldura)
 
             camada_assunto = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            camada_assunto.paste(obra_base.convert("RGBA"), (x0, y0), mask_suave)
+            camada_assunto.paste(obra_base.convert("RGBA"), (x0, y0), mask_comp)
             img_rgba = Image.alpha_composite(img_rgba, camada_assunto)
 
             camada_det_1 = self._refinamento_bordas_limpo(
@@ -229,6 +231,7 @@ class PintorRealista:
                 area_box=area_box,
                 num_tracos=900,
                 seed=seed_base + 11,
+                usar_moldura=usar_moldura,
             )
             img_rgba = Image.alpha_composite(img_rgba, camada_det_1)
 
@@ -240,6 +243,7 @@ class PintorRealista:
                     tema=tema,
                     etapa="refinamento_passo_1",
                     retornar_mapa_erro=True,
+                    usar_moldura=usar_moldura,
                 )
                 print(
                     f"  -> [Auto-Visão] Similaridade: {aval_1.get('similaridade_visual_pct')}% "
@@ -254,12 +258,13 @@ class PintorRealista:
                     num_tracos=900,
                     seed=seed_base + 29,
                     mapa_prioridade=mapa_erro,
+                    usar_moldura=usar_moldura,
                 )
                 img_rgba = Image.alpha_composite(img_rgba, camada_det_2)
 
                 recorte_pos = img_rgba.convert("RGB").crop((x0, y0, x0 + area_w, y0 + area_h))
                 recorte_blend = self._blending_adaptativo(recorte_pos, mapa_bordas)
-                img_rgba.paste(recorte_blend.convert("RGBA"), (x0, y0), mask_suave)
+                img_rgba.paste(recorte_blend.convert("RGBA"), (x0, y0), mask_comp)
 
                 recorte_final = img_rgba.convert("RGB").crop((x0, y0, x0 + area_w, y0 + area_h))
                 aval_2 = cerebro.ver_e_avaliar_proprio_desenho(
@@ -267,6 +272,7 @@ class PintorRealista:
                     imagem_referencia_pil=ref_pil,
                     tema=tema,
                     etapa="refinamento_final",
+                    usar_moldura=usar_moldura,
                 )
                 print(
                     f"  -> [Auto-Visão] Final: similaridade={aval_2.get('similaridade_visual_pct')}% "

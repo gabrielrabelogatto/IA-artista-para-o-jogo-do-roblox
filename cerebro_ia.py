@@ -248,8 +248,13 @@ class CerebroIA:
     def registrar_compreensao_elementos(self, elementos_info: dict):
         self.conceitos_extraidos["elementos_compreendidos"] = elementos_info
 
-    def _mascara_segura_sem_borda_foto(self, h: int, w: int) -> np.ndarray:
-        """Zera a borda externa da imagem de referência para que molduras/limites da foto não virem traços."""
+    def _mascara_area(self, h: int, w: int, usar_moldura: bool = False) -> np.ndarray:
+        """
+        Por padrão (usar_moldura=False), retorna 1.0 em toda a imagem para usar a imagem INTEIRA.
+        Quando usar_moldura=True, aplica máscara de borda/moldura suave.
+        """
+        if not usar_moldura:
+            return np.ones((h, w), dtype=np.float32)
         yy, xx = np.mgrid[0:h, 0:w]
         mx = np.clip((xx - w * 0.06) / (w * 0.88), 0.0, 1.0)
         my = np.clip((yy - h * 0.06) / (h * 0.88), 0.0, 1.0)
@@ -265,13 +270,14 @@ class CerebroIA:
         etapa: str = "avaliacao",
         tamanho_comparacao: int = 160,
         retornar_mapa_erro: bool = False,
+        usar_moldura: bool = False,
     ) -> dict:
         des = desenho_pil.convert("RGB").resize((tamanho_comparacao, tamanho_comparacao), Image.Resampling.LANCZOS)
         arr_des = np.asarray(des, dtype=np.float32) / 255.0
-        mascara_interna = self._mascara_segura_sem_borda_foto(tamanho_comparacao, tamanho_comparacao)
+        mascara = self._mascara_area(tamanho_comparacao, tamanho_comparacao, usar_moldura=usar_moldura)
 
         borda_des = np.asarray(des.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
-        borda_des *= mascara_interna
+        borda_des *= mascara
 
         contraste_proprio = float(arr_des.std())
         densidade_bordas_propria = float(borda_des.mean())
@@ -279,6 +285,7 @@ class CerebroIA:
         resultado = {
             "tema": tema,
             "etapa": etapa,
+            "usar_moldura": usar_moldura,
             "contraste_proprio": round(contraste_proprio, 4),
             "densidade_bordas_propria": round(densidade_bordas_propria, 4),
         }
@@ -288,19 +295,19 @@ class CerebroIA:
             ref = imagem_referencia_pil.convert("RGB").resize((tamanho_comparacao, tamanho_comparacao), Image.Resampling.LANCZOS)
             arr_ref = np.asarray(ref, dtype=np.float32) / 255.0
             borda_ref = np.asarray(ref.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
-            borda_ref *= mascara_interna
+            borda_ref *= mascara
 
-            diff_cor = np.mean(np.abs(arr_ref - arr_des), axis=2) * mascara_interna
+            diff_cor = np.mean(np.abs(arr_ref - arr_des), axis=2) * mascara
             diff_borda = np.abs(borda_ref - borda_des)
 
-            mse_cor = float(np.mean(((arr_ref - arr_des) ** 2) * mascara_interna[:, :, None]))
+            mse_cor = float(np.mean(((arr_ref - arr_des) ** 2) * mascara[:, :, None]))
             mae_cor = float(np.mean(diff_cor))
             erro_bordas = float(np.mean(diff_borda))
 
             perda_combinada = 0.60 * mae_cor + 0.40 * erro_bordas
             similaridade = float(np.clip((1.0 - min(1.0, perda_combinada * 2.2)) * 100.0, 0.0, 100.0))
 
-            mapa_erro = np.clip((0.50 * diff_cor + 0.50 * borda_ref) * mascara_interna, 0.0, 1.0)
+            mapa_erro = np.clip((0.50 * diff_cor + 0.50 * borda_ref) * mascara, 0.0, 1.0)
 
             resultado.update({
                 "mse_cor": round(mse_cor, 6),
@@ -318,7 +325,7 @@ class CerebroIA:
             resultado["mapa_erro_espacial"] = mapa_erro
         return resultado
 
-    def aprender_visao_de_imagens(self, caminhos_imagens: list):
+    def aprender_visao_de_imagens(self, caminhos_imagens: list, usar_moldura: bool = False):
         if not caminhos_imagens:
             self.conceitos_extraidos["analise_visual"] = {}
             return None
@@ -326,7 +333,7 @@ class CerebroIA:
         densidades_borda = []
         contrastes = []
         imagens_pil = []
-        mascara_256 = self._mascara_segura_sem_borda_foto(256, 256)
+        mascara_256 = self._mascara_area(256, 256, usar_moldura=usar_moldura)
 
         for p in caminhos_imagens:
             try:
@@ -361,9 +368,7 @@ class CerebroIA:
             np.asarray(melhor_256.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
         ) * mascara_256
 
-        # Calcula cor média apenas na região central do objeto (sem bordas externas da foto)
-        centro_arr = np.asarray(melhor_256, dtype=np.float32)[48:208, 48:208]
-        cor_media_rgb = centro_arr.mean(axis=(0, 1)).tolist()
+        cor_media_rgb = np.asarray(melhor_256, dtype=np.float32).mean(axis=(0, 1)).tolist()
 
         resumo_visual = {
             "imagens_analisadas": len(imagens_pil),
