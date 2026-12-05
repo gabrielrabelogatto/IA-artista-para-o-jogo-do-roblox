@@ -158,12 +158,15 @@ class PesquisadorAutonomo:
 
         conhecimento_coletado = []
 
-        # 1. Busca enciclopédica aberta (PT e EN)
+        # 1. Busca enciclopédica aberta (PT e EN) com termo principal + tópico completo
+        termo_base = topico.split()[0] if topico else topico
         for lang in ["pt", "en"]:
-            wiki_docs = self.buscar_wikipedia(topico, lang=lang)
-            for doc in wiki_docs:
-                print(f"  -> Lido artigo: {doc['fonte']} ({len(doc['conteudo'])} caracteres)")
-                conhecimento_coletado.append(doc)
+            for consulta_wiki in dict.fromkeys([termo_base, topico]):
+                wiki_docs = self.buscar_wikipedia(consulta_wiki, lang=lang)
+                for doc in wiki_docs:
+                    if not any(d["fonte"] == doc["fonte"] for d in conhecimento_coletado):
+                        print(f"  -> Lido artigo: {doc['fonte']} ({len(doc['conteudo'])} caracteres)")
+                        conhecimento_coletado.append(doc)
 
         # 2. Coleta links de todas as subconsultas
         todos_links = []

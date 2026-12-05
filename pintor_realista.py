@@ -36,9 +36,10 @@ class PintorRealista:
         x = np.linspace(0, 1, W)[None, :]
 
         # Gradiente profundo do oceano (claro no topo onde entra o sol, escuro nas profundezas)
-        topo = np.array([28 + 30 * luz_intensidade, 115 + 45 * luz_intensidade, 165 + 40 * luz_intensidade])
-        fundo = np.array([4, 22, 48])
-        grad = topo * (1 - y ** 0.85) + fundo * (y ** 0.85)
+        topo = np.array([28 + 30 * luz_intensidade, 115 + 45 * luz_intensidade, 165 + 40 * luz_intensidade], dtype=np.float64)
+        fundo = np.array([4, 22, 48], dtype=np.float64)
+        grad_2d = topo[None, None, :] * (1.0 - (y ** 0.85))[:, :, None] + fundo[None, None, :] * ((y ** 0.85))[:, :, None]
+        grad = np.broadcast_to(grad_2d, (H, W, 3)).copy()
 
         # Raios de luz solar atravessando a superfície da água (crepuscular rays)
         angulo_luz = 0.25 + 0.12 * (pose_idx - 1)
