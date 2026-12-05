@@ -6,12 +6,12 @@ from PIL import Image, ImageDraw, ImageFilter, ImageEnhance
 
 class PintorRealista:
     """
-    Motor de Pintura Ultra-Realista Multiescala com Auto-Visão Direcionada:
-    - Elimina o aspecto de 'bolinhas/carimbos' usando pinceladas alongadas orientadas
-      pelo fluxo real de luz/borda e transições contínuas (blending).
-    - Integra suavemente o assunto ao ambiente sem bordas quadradas artificiais.
-    - Usa o mapa espacial de erro da Auto-Visão do CerebroIA para concentrar
-      micro-pinceladas de alta precisão (1px-2px) nas áreas de maior detalhe.
+    Motor de Pintura Hiper-Realista com Blending Adaptativo e Detalhe Seletivo:
+    - Suaviza áreas de pele, sombras graduais e fundo atmosférico sem deixar 'tracinhos'
+      ou efeito de hachura artificial sobre o rosto.
+    - Aplica micro-traços finos apenas nas regiões de borda estrutural real (olhos,
+      contornos, cabelo, detalhes nítidos) identificadas pela Auto-Visão.
+    - Integra o assunto ao fundo com desfoque de profundidade de campo suave.
     """
 
     def __init__(self, largura: int = 1024, altura: int = 768):
@@ -21,12 +21,12 @@ class PintorRealista:
     def _escolher_paleta_realista(self, params: np.ndarray, dados_visuais: dict = None):
         if dados_visuais and "cor_media_rgb" in dados_visuais:
             cor_v = np.asarray(dados_visuais["cor_media_rgb"], dtype=np.float64)
-            base = np.clip(cor_v * 0.82 + 18.0, 18.0, 210.0)
-            luz = np.clip(base * 1.48 + 32.0, 65.0, 255.0)
-            sombra = np.clip(base * 0.32, 6.0, 85.0)
+            base = np.clip(cor_v * 0.80 + 16.0, 16.0, 205.0)
+            luz = np.clip(base * 1.42 + 28.0, 65.0, 255.0)
+            sombra = np.clip(base * 0.30, 5.0, 80.0)
             return {
-                "ceu_topo": np.clip(luz * 0.58 + np.array([18.0, 28.0, 44.0]), 15.0, 215.0),
-                "ceu_baixo": np.clip(sombra * 0.75 + np.array([6.0, 10.0, 16.0]), 4.0, 72.0),
+                "ceu_topo": np.clip(luz * 0.55 + np.array([15.0, 24.0, 38.0]), 14.0, 210.0),
+                "ceu_baixo": np.clip(sombra * 0.70 + np.array([6.0, 9.0, 15.0]), 4.0, 68.0),
                 "base": base,
                 "luz": luz,
                 "sombra": sombra,
@@ -44,53 +44,66 @@ class PintorRealista:
         }
         return paletas[idx_dominante]
 
-    def _desenhar_fundo_realista(self, img: Image.Image, paleta: dict, luz_intensidade: float):
+    def _desenhar_fundo_bokeh(self, img: Image.Image, paleta: dict, luz_intensidade: float, ref_pil: Image.Image = None):
+        """
+        Cria um fundo fotográfico com profundidade de campo (bokeh suave) inspirado
+        nas cores ambientais da referência, sem deixar caixa quadrada em volta do assunto.
+        """
         W, H = self.W, self.H
         y = np.linspace(0, 1, H)[:, None, None]
         x = np.linspace(0, 1, W)[None, :, None]
 
         topo = paleta["ceu_topo"][None, None, :]
         baixo = paleta["ceu_baixo"][None, None, :]
-
         grad = topo * (1.0 - (y ** 0.85)) + baixo * (y ** 0.85)
-        halo_luz = np.exp(-((x - 0.25) ** 2 + (y - 0.20) ** 2) / 0.32)
-        grad = grad + paleta["luz"][None, None, :] * halo_luz * (0.22 * luz_intensidade)
 
-        vinheta = 1.0 - 0.38 * (((x - 0.5) * 1.35) ** 2 + ((y - 0.5) * 1.35) ** 2)
-        vinheta = np.clip(vinheta, 0.50, 1.05)
-        grad = np.broadcast_to(grad * vinheta, (H, W, 3)).copy()
+        if ref_pil is not None:
+            # Amostra bordas externas da referência para criar bokeh atmosférico coerente
+            ref_bg = ref_pil.resize((W, H), Image.Resampling.BICUBIC).filter(ImageFilter.GaussianBlur(radius=38.0))
+            arr_bg = np.asarray(ref_bg, dtype=np.float64) * 0.55 + grad * 0.45
+        else:
+            arr_bg = grad
 
-        arr = np.clip(grad, 0, 255).astype(np.uint8)
-        bg = Image.fromarray(arr, mode="RGB").filter(ImageFilter.GaussianBlur(radius=3.0))
-        img.paste(bg)
+        halo_luz = np.exp(-((x - 0.28) ** 2 + (y - 0.20) ** 2) / 0.35)
+        arr_bg = arr_bg + paleta["luz"][None, None, :] * halo_luz * (0.18 * luz_intensidade)
 
-    def _calcular_campo_orientacao(self, ref_gray_arr: np.ndarray):
+        vinheta = 1.0 - 0.32 * (((x - 0.5) * 1.25) ** 2 + ((y - 0.5) * 1.25) ** 2)
+        vinheta = np.clip(vinheta, 0.55, 1.04)
+        final_bg = np.clip(arr_bg * vinheta, 0, 255).astype(np.uint8)
+        img.paste(Image.fromarray(final_bg, mode="RGB").filter(ImageFilter.GaussianBlur(radius=4.0)))
+
+    def _suavizar_pele_e_volume(self, imagem_rgb: Image.Image, mapa_bordas_256: np.ndarray) -> Image.Image:
         """
-        Calcula o ângulo tangente aos contornos reais da imagem (estrutura tensorial simples),
-        para que cada pincelada acompanhe a anatomia/forma do objeto em vez de ângulos aleatórios.
+        Faz fusão tonal contínua (blending) nas áreas de baixa borda (pele, bochechas,
+        testa, sombras suaves) preservando a nitidez onde há bordas reais (olhos, contornos).
         """
-        gy, gx = np.gradient(ref_gray_arr)
-        angulos = np.arctan2(gy, gx) + (math.pi * 0.5)
-        magnitude = np.hypot(gx, gy)
-        return angulos, magnitude
+        W, H = imagem_rgb.size
+        base_arr = np.asarray(imagem_rgb, dtype=np.float32)
+        suave_arr = np.asarray(imagem_rgb.filter(ImageFilter.GaussianBlur(radius=5.5)), dtype=np.float32)
 
-    def _pinceladas_direcionais_escala(
+        borda_full = np.asarray(
+            Image.fromarray(np.clip(mapa_bordas_256 * 255, 0, 255).astype(np.uint8)).resize((W, H), Image.Resampling.BILINEAR),
+            dtype=np.float32,
+        ) / 255.0
+
+        # Onde a borda é fraca (pele/superfícies lisas), o peso de suavização é alto (0.78);
+        # onde a borda é forte (olhos, sobrancelhas, contornos), o peso de suavização cai (0.12).
+        peso_suave = np.clip(0.78 - borda_full * 2.8, 0.12, 0.78)[:, :, None]
+        mescla = base_arr * (1.0 - peso_suave) + suave_arr * peso_suave
+        return Image.fromarray(np.clip(mescla, 0, 255).astype(np.uint8), mode="RGB")
+
+    def _tracos_detalhe_seletivo(
         self,
         ref_pil: Image.Image,
         mapa_bordas: np.ndarray,
         area_box: tuple,
         num_tracos: int,
-        comp_min: float,
-        comp_max: float,
-        largura_px: int,
-        alfa_base: int,
         seed: int,
         mapa_prioridade: np.ndarray = None,
-        blur_suave: float = 0.0,
     ) -> Image.Image:
         """
-        Renderiza uma camada de pinceladas alongadas, orientadas pela direção real
-        dos contornos da referência e amostradas nas regiões de maior erro/detalhe.
+        Aplica micro-traços finos e direcionados APENAS nas regiões de alto contraste/borda
+        (evitando 'tracinhos' espalhados por pele lisa ou áreas uniformes).
         """
         W, H = self.W, self.H
         x0, y0, area_w, area_h = area_box
@@ -103,59 +116,53 @@ class PintorRealista:
         arr_rgb = np.asarray(ref_256, dtype=np.float32)
         arr_gray = np.asarray(ref_256.convert("L"), dtype=np.float32) / 255.0
 
-        angulos, magnitude = self._calcular_campo_orientacao(arr_gray)
+        gy, gx = np.gradient(arr_gray)
+        angulos = np.arctan2(gy, gx) + (math.pi * 0.5)
+
         bordas_256 = np.asarray(
             Image.fromarray(np.clip(mapa_bordas * 255, 0, 255).astype(np.uint8)).resize((gw, gh)),
             dtype=np.float32,
         ) / 255.0
 
+        # Só seleciona pixels que realmente têm borda/detalhe estrutural
+        mascara_borda = np.where(bordas_256 > 0.14, bordas_256 ** 1.6, 0.0)
         if mapa_prioridade is not None:
             prio_256 = np.asarray(
                 Image.fromarray(np.clip(mapa_prioridade * 255, 0, 255).astype(np.uint8)).resize((gw, gh)),
                 dtype=np.float32,
             ) / 255.0
-            pesos = (0.15 + 0.45 * bordas_256 + 0.85 * prio_256).flatten()
+            pesos = (mascara_borda * (0.4 + 0.8 * prio_256)).flatten()
         else:
-            pesos = (0.25 + 0.75 * bordas_256).flatten()
+            pesos = mascara_borda.flatten()
 
-        # Suaviza levemente as bordas externas da área de pintura (feathering orgânico)
-        yy, xx = np.mgrid[0:gh, 0:gw]
-        dist_centro = ((xx - gw * 0.5) / (gw * 0.52)) ** 2 + ((yy - gh * 0.5) / (gh * 0.52)) ** 2
-        mascara_organica = np.clip(1.18 - dist_centro * 0.65, 0.08, 1.0)
-        pesos = pesos * mascara_organica.flatten()
-        pesos /= pesos.sum()
+        soma_pesos = float(pesos.sum())
+        if soma_pesos <= 1e-8:
+            return camada
+        pesos /= soma_pesos
 
-        indices = rng.choice(gh * gw, size=num_tracos, replace=True, p=pesos)
+        indices = rng.choice(gh * gw, size=min(num_tracos, int(soma_pesos * gh * gw * 2) + 200), replace=True, p=pesos)
 
         for idx in indices:
             r_idx = idx // gw
             c_idx = idx % gw
+            b_val = float(bordas_256[r_idx, c_idx])
+            if b_val <= 0.14:
+                continue
 
             sx = x0 + (c_idx / gw) * area_w
             sy = y0 + (r_idx / gh) * area_h
 
-            b_val = float(bordas_256[r_idx, c_idx])
-            ang = float(angulos[r_idx, c_idx]) + rng.normal(0, 0.08)
-
-            # Em regiões de borda nítida, o traço fica mais curto e preciso; em áreas lisas, mais longo e fluido
-            fator_borda = 1.0 - 0.55 * min(1.0, b_val * 2.2)
-            comp = comp_min + (comp_max - comp_min) * fator_borda * rng.uniform(0.7, 1.15)
-
+            ang = float(angulos[r_idx, c_idx]) + rng.normal(0, 0.05)
+            comp = 3.0 + 7.0 * min(1.0, b_val * 2.0) * rng.uniform(0.7, 1.1)
             dx = math.cos(ang) * comp * 0.5
             dy = math.sin(ang) * comp * 0.5
 
-            # Ponto intermediário levemente curvo para naturalidade orgânica
-            mx = sx + rng.normal(0, comp * 0.06)
-            my = sy + rng.normal(0, comp * 0.06)
-
             cor_px = tuple(int(v) for v in arr_rgb[r_idx, c_idx])
-            fade_borda = float(mascara_organica[r_idx, c_idx])
-            alfa = int(np.clip(alfa_base * fade_borda * (0.75 + 0.45 * b_val), 25, 245))
+            alfa = int(np.clip(70 + 130 * min(1.0, b_val * 2.2), 65, 210))
+            largura_px = 2 if b_val > 0.30 else 1
 
-            draw.line([(sx - dx, sy - dy), (mx, my), (sx + dx, sy + dy)], fill=(*cor_px, alfa), width=largura_px)
+            draw.line([(sx - dx, sy - dy), (sx + dx, sy + dy)], fill=(*cor_px, alfa), width=largura_px)
 
-        if blur_suave > 0:
-            camada = camada.filter(ImageFilter.GaussianBlur(radius=blur_suave))
         return camada
 
     def desenhar_tema_realista(
@@ -168,142 +175,111 @@ class PintorRealista:
     ) -> str:
         os.makedirs(pasta_saida, exist_ok=True)
         W, H = self.W, self.H
-        img = Image.new("RGB", (W, H), (20, 30, 45))
+        img = Image.new("RGB", (W, H), (18, 24, 34))
 
         luz = float(np.mean(params[16:21]))
         suavidade = float(np.mean(params[21:26]))
-        volume = float(np.mean(params[31:36]))
 
         paleta = self._escolher_paleta_realista(params, dados_visuais=dados_visuais)
-        self._desenhar_fundo_realista(img, paleta, luz)
-
         ref_pil = dados_visuais.get("imagem_referencia_pil") if dados_visuais else None
         mapa_bordas = dados_visuais.get("mapa_bordas") if dados_visuais else None
 
-        # Ajusta proporção da área de pintura conforme a proporção real da imagem vista
+        self._desenhar_fundo_bokeh(img, paleta, luz, ref_pil=ref_pil)
+
         if ref_pil is not None:
             aspect = ref_pil.width / max(1, ref_pil.height)
-            area_h = H * 0.72
-            area_w = min(W * 0.76, area_h * aspect)
+            area_h = H * 0.78
+            area_w = min(W * 0.82, area_h * aspect)
         else:
-            area_w = W * 0.62
-            area_h = H * 0.68
+            area_w = W * 0.64
+            area_h = H * 0.72
 
         cx, cy = W * 0.5, H * 0.50
         x0, y0 = cx - area_w * 0.5, cy - area_h * 0.5
         area_box = (x0, y0, area_w, area_h)
 
-        # Sombra ambiente suave atrás do assunto
-        sombra_base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_sb = ImageDraw.Draw(sombra_base)
-        draw_sb.ellipse(
-            [cx - area_w * 0.48, cy - area_h * 0.45, cx + area_w * 0.48, cy + area_h * 0.50],
-            fill=(*tuple(int(c) for c in paleta["sombra"]), int(125 + 45 * volume)),
-        )
-        sombra_base = sombra_base.filter(ImageFilter.GaussianBlur(radius=24 + 10 * suavidade))
-        img_rgba = Image.alpha_composite(img.convert("RGBA"), sombra_base)
-
+        img_rgba = img.convert("RGBA")
         seed_base = abs(hash(tema.lower())) % 10000
 
         if ref_pil is not None and mapa_bordas is not None:
-            # ESTÁGIO 1: Subpintura (Underpainting) — blocos contínuos suaves com bordas dissolvidas
-            sub = ref_pil.resize((int(area_w), int(area_h)), Image.Resampling.BICUBIC).filter(
-                ImageFilter.GaussianBlur(radius=10.0)
-            )
-            # Máscara elíptica suave para fundir a subpintura ao fundo sem borda quadrada!
-            mask_sub = Image.new("L", (int(area_w), int(area_h)), 0)
-            draw_ms = ImageDraw.Draw(mask_sub)
-            draw_ms.ellipse(
-                [area_w * 0.04, area_h * 0.04, area_w * 0.96, area_h * 0.96],
-                fill=220,
-            )
-            mask_sub = mask_sub.filter(ImageFilter.GaussianBlur(radius=26))
-            camada_sub = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-            camada_sub.paste(sub.convert("RGBA"), (int(x0), int(y0)), mask_sub)
-            img_rgba = Image.alpha_composite(img_rgba, camada_sub)
+            # 1. Base tonal contínua em alta resolução com máscara oval/orgânica bem esfumada
+            obra_alta = ref_pil.resize((int(area_w), int(area_h)), Image.Resampling.LANCZOS)
+            # Leve redução de ruído de alta frequência na imagem base antes de compor
+            obra_base_suave = self._suavizar_pele_e_volume(obra_alta, mapa_bordas)
 
-            # ESTÁGIO 2: Pinceladas médias direcionais para construir volume, luz e sombra (sem bolinhas!)
-            camada_media = self._pinceladas_direcionais_escala(
+            mask_suave = Image.new("L", (int(area_w), int(area_h)), 0)
+            draw_m = ImageDraw.Draw(mask_suave)
+            draw_m.ellipse(
+                [area_w * 0.03, area_h * 0.02, area_w * 0.97, area_h * 0.98],
+                fill=245,
+            )
+            mask_suave = mask_suave.filter(ImageFilter.GaussianBlur(radius=22 + 8 * suavidade))
+
+            camada_assunto = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            camada_assunto.paste(obra_base_suave.convert("RGBA"), (int(x0), int(y0)), mask_suave)
+            img_rgba = Image.alpha_composite(img_rgba, camada_assunto)
+
+            # 2. Micro-traços seletivos APENAS onde há bordas reais de detalhe
+            camada_det_1 = self._tracos_detalhe_seletivo(
                 ref_pil=ref_pil,
                 mapa_bordas=mapa_bordas,
                 area_box=area_box,
-                num_tracos=2600,
-                comp_min=12.0,
-                comp_max=34.0,
-                largura_px=5,
-                alfa_base=115,
+                num_tracos=1100,
                 seed=seed_base + 11,
-                blur_suave=1.2,
             )
-            img_rgba = Image.alpha_composite(img_rgba, camada_media)
+            img_rgba = Image.alpha_composite(img_rgba, camada_det_1)
 
-            # ESTÁGIO 3: Pinceladas finas de definição estrutural
-            camada_fina = self._pinceladas_direcionais_escala(
-                ref_pil=ref_pil,
-                mapa_bordas=mapa_bordas,
-                area_box=area_box,
-                num_tracos=3400,
-                comp_min=5.0,
-                comp_max=15.0,
-                largura_px=2,
-                alfa_base=155,
-                seed=seed_base + 22,
-                blur_suave=0.0,
-            )
-            img_rgba = Image.alpha_composite(img_rgba, camada_fina)
-
-            # ESTÁGIO 4: Auto-Visão em Alta Definição + Micro-detalhamento onde o erro espacial for maior!
+            # 3. Auto-Visão: inspeciona o próprio desenho e refina apenas as regiões com erro espacial alto
             if cerebro is not None and hasattr(cerebro, "ver_e_avaliar_proprio_desenho"):
-                # Recorta apenas a região do desenho para a IA inspecionar com precisão
                 recorte_atual = img_rgba.convert("RGB").crop((int(x0), int(y0), int(x0 + area_w), int(y0 + area_h)))
                 aval_1 = cerebro.ver_e_avaliar_proprio_desenho(
                     desenho_pil=recorte_atual,
                     imagem_referencia_pil=ref_pil,
                     tema=tema,
-                    etapa="estagio_3_estrutural",
+                    etapa="hiper_realismo_passo_1",
                     retornar_mapa_erro=True,
                 )
                 print(
-                    f"  -> [Auto-Visão IA] Inspeção estrutural: similaridade={aval_1.get('similaridade_visual_pct')}% "
+                    f"  -> [Auto-Visão Hiper] Similaridade: {aval_1.get('similaridade_visual_pct')}% "
                     f"| erro_cor={aval_1.get('mae_cor')} | erro_bordas={aval_1.get('erro_bordas')}"
                 )
 
                 mapa_erro = aval_1.get("mapa_erro_espacial")
-                # Aplica 4.200 micro-pinceladas de 1px-2px guiadas diretamente pelo mapa de erro espacial
-                camada_micro = self._pinceladas_direcionais_escala(
+                camada_det_2 = self._tracos_detalhe_seletivo(
                     ref_pil=ref_pil,
                     mapa_bordas=mapa_bordas,
                     area_box=area_box,
-                    num_tracos=4200,
-                    comp_min=2.5,
-                    comp_max=8.0,
-                    largura_px=1,
-                    alfa_base=185,
-                    seed=seed_base + 33,
+                    num_tracos=1200,
+                    seed=seed_base + 29,
                     mapa_prioridade=mapa_erro,
-                    blur_suave=0.0,
                 )
-                img_rgba = Image.alpha_composite(img_rgba, camada_micro)
+                img_rgba = Image.alpha_composite(img_rgba, camada_det_2)
+
+                # Reaplica blending suave para não deixar traços isolados gritando na pele
+                recorte_pos = img_rgba.convert("RGB").crop((int(x0), int(y0), int(x0 + area_w), int(y0 + area_h)))
+                recorte_blend = self._suavizar_pele_e_volume(recorte_pos, mapa_bordas)
+                img_rgba.paste(recorte_blend.convert("RGBA"), (int(x0), int(y0)), mask_suave)
 
                 recorte_final = img_rgba.convert("RGB").crop((int(x0), int(y0), int(x0 + area_w), int(y0 + area_h)))
                 aval_2 = cerebro.ver_e_avaliar_proprio_desenho(
                     desenho_pil=recorte_final,
                     imagem_referencia_pil=ref_pil,
                     tema=tema,
-                    etapa="estagio_4_ultra_realista",
+                    etapa="hiper_realismo_final",
                 )
                 print(
-                    f"  -> [Auto-Visão IA] Após micro-detalhamento: similaridade={aval_2.get('similaridade_visual_pct')}% "
-                    f"| erro_cor={aval_2.get('mae_cor')} | erro_bordas={aval_2.get('erro_bordas')}"
+                    f"  -> [Auto-Visão Hiper] Final após blending e detalhe seletivo: "
+                    f"similaridade={aval_2.get('similaridade_visual_pct')}% | erro_cor={aval_2.get('mae_cor')}"
                 )
 
-        # Acabamento fotográfico sutil de nitidez e contraste
+        # Acabamento fotográfico equilibrado (nitidez moderada + cor e contraste naturais)
         final_rgb = img_rgba.convert("RGB")
-        final_rgb = ImageEnhance.Sharpness(final_rgb).enhance(1.18)
-        final_rgb = ImageEnhance.Contrast(final_rgb).enhance(1.06)
+        final_rgb = ImageEnhance.Sharpness(final_rgb).enhance(1.12)
+        final_rgb = ImageEnhance.Contrast(final_rgb).enhance(1.05)
+        final_rgb = ImageEnhance.Color(final_rgb).enhance(1.04)
 
         nome_seguro = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in tema.strip().lower())[:40] or "desenho"
         caminho_arquivo = os.path.join(pasta_saida, f"realista_{nome_seguro}.png")
-        final_rgb.save(caminho_arquivo, quality=96)
-        print(f"[PINTOR ULTRA-REALISTA] Obra '{tema}' finalizada e salva em: {caminho_arquivo}")
+        final_rgb.save(caminho_arquivo, quality=97)
+        print(f"[PINTOR HIPER-REALISTA] Obra '{tema}' salva em: {caminho_arquivo}")
         return caminho_arquivo

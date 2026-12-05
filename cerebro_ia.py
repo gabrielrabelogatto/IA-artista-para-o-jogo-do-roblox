@@ -196,6 +196,7 @@ class CerebroIA:
                 "arte_realista": [d["conteudo"][:1500] for d in self.base_conhecimento.get("arte_realista", [])],
             }
         }
+
         def _sanitizar_json(obj):
             if isinstance(obj, dict):
                 return {str(k): _sanitizar_json(v) for k, v in obj.items()}
@@ -256,13 +257,6 @@ class CerebroIA:
         tamanho_comparacao: int = 160,
         retornar_mapa_erro: bool = False,
     ) -> dict:
-        """
-        Auto-Visão Ultra-Realista:
-        A IA observa o próprio desenho em alta definição (160x160), avalia contraste,
-        nitidez de bordas, suavidade de transição e — se houver imagem de referência —
-        calcula o erro pixel a pixel, erro estrutural de contornos e gera um
-        `mapa_erro_espacial` mostrando exatamente quais partes precisam de correção fina!
-        """
         des = desenho_pil.convert("RGB").resize((tamanho_comparacao, tamanho_comparacao), Image.Resampling.LANCZOS)
         arr_des = np.asarray(des, dtype=np.float32) / 255.0
         borda_des = np.asarray(des.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
@@ -283,19 +277,18 @@ class CerebroIA:
             arr_ref = np.asarray(ref, dtype=np.float32) / 255.0
             borda_ref = np.asarray(ref.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
 
-            diff_cor = np.mean(np.abs(arr_ref - arr_des), axis=2)  # (H, W)
-            diff_borda = np.abs(borda_ref - borda_des)              # (H, W)
+            diff_cor = np.mean(np.abs(arr_ref - arr_des), axis=2)
+            diff_borda = np.abs(borda_ref - borda_des)
 
             mse_cor = float(np.mean((arr_ref - arr_des) ** 2))
             mae_cor = float(np.mean(diff_cor))
             erro_bordas = float(np.mean(diff_borda))
 
-            # Penaliza tanto erro de cor quanto perda de nitidez/contornos
             perda_combinada = 0.60 * mae_cor + 0.40 * erro_bordas
             similaridade = float(np.clip((1.0 - min(1.0, perda_combinada * 2.2)) * 100.0, 0.0, 100.0))
 
-            # Mapa espacial onde a IA precisa trabalhar mais (erro de cor + regiões detalhadas da referência)
-            mapa_erro = np.clip(0.55 * diff_cor + 0.45 * borda_ref, 0.0, 1.0)
+            # Prioriza áreas onde há erro de cor e contornos relevantes da referência
+            mapa_erro = np.clip(0.50 * diff_cor + 0.50 * borda_ref, 0.0, 1.0)
 
             resultado.update({
                 "mse_cor": round(mse_cor, 6),
@@ -318,17 +311,16 @@ class CerebroIA:
             self.conceitos_extraidos["analise_visual"] = {}
             return None
 
-        cores_medias = []
         densidades_borda = []
         contrastes = []
-        mapa_bordas_acum = np.zeros((256, 256), dtype=np.float32)
-        cor_principal_acum = np.zeros((256, 256, 3), dtype=np.float32)
-        validas = 0
         imagens_pil = []
 
         for p in caminhos_imagens:
             try:
                 im = Image.open(p).convert("RGB")
+                # Filtra miniaturas muito pequenas ou com borda branca/cinza excessiva
+                if im.width < 120 or im.height < 120:
+                    continue
                 imagens_pil.append(im.copy())
                 im_256 = im.resize((256, 256), Image.Resampling.LANCZOS)
                 arr = np.asarray(im_256, dtype=np.float32)
@@ -336,32 +328,29 @@ class CerebroIA:
                 edges = im_256.convert("L").filter(ImageFilter.FIND_EDGES)
                 edge_arr = np.asarray(edges, dtype=np.float32) / 255.0
 
-                cores_medias.append(arr.mean(axis=(0, 1)))
                 densidades_borda.append(float(edge_arr.mean()))
                 contrastes.append(float(arr.std() / 128.0))
-
-                mapa_bordas_acum += edge_arr
-                cor_principal_acum += arr
-                validas += 1
             except Exception:
                 continue
 
-        if validas == 0:
+        if not imagens_pil:
             self.conceitos_extraidos["analise_visual"] = {}
             return None
 
-        # Escolhe como referência principal a imagem mais rica em detalhe/contraste (não a primeira aleatória)
-        melhor_idx = int(np.argmax([d * 0.6 + c * 0.4 for d, c in zip(densidades_borda, contrastes)]))
+        # Seleciona a imagem com melhor equilíbrio entre detalhe real e contraste sem ruído excessivo
+        scores = [
+            c * 0.55 + (1.0 - abs(d - 0.14)) * 0.45
+            for d, c in zip(densidades_borda, contrastes)
+        ]
+        melhor_idx = int(np.argmax(scores))
         melhor_pil = imagens_pil[melhor_idx]
 
-        # Calcula mapa de bordas específico da melhor referência para evitar "borrão" de várias fotos misturadas
         melhor_256 = melhor_pil.resize((256, 256), Image.Resampling.LANCZOS)
         mapa_bordas_melhor = np.asarray(melhor_256.convert("L").filter(ImageFilter.FIND_EDGES), dtype=np.float32) / 255.0
-
         cor_media_rgb = np.asarray(melhor_256, dtype=np.float32).mean(axis=(0, 1)).tolist()
 
         resumo_visual = {
-            "imagens_analisadas": validas,
+            "imagens_analisadas": len(imagens_pil),
             "cor_media_rgb": [round(float(x), 1) for x in cor_media_rgb],
             "densidade_bordas": round(float(densidades_borda[melhor_idx]), 4),
             "contraste_visual": round(float(contrastes[melhor_idx]), 4),
