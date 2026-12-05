@@ -196,8 +196,19 @@ class CerebroIA:
                 "arte_realista": [d["conteudo"][:1500] for d in self.base_conhecimento.get("arte_realista", [])],
             }
         }
+        def _sanitizar_json(obj):
+            if isinstance(obj, dict):
+                return {str(k): _sanitizar_json(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_sanitizar_json(v) for v in obj]
+            if isinstance(obj, np.ndarray):
+                return obj.tolist()
+            if isinstance(obj, (np.floating, np.integer)):
+                return obj.item()
+            return obj
+
         with open(temp_meta, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=2)
+            json.dump(_sanitizar_json(meta), f, ensure_ascii=False, indent=2)
 
         with zipfile.ZipFile(self.caminho_zip, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(temp_weights, arcname="rede_neural_artista.pt")
@@ -294,7 +305,7 @@ class CerebroIA:
             })
 
         hist = self.conceitos_extraidos.setdefault("historico_autovisao", [])
-        hist.append(resultado)
+        hist.append(dict(resultado))
         if len(hist) > 100:
             self.conceitos_extraidos["historico_autovisao"] = hist[-100:]
 
