@@ -105,8 +105,7 @@ class SimuladorJogoRoblox:
     def renderizar_tela_completa_roblox(self, tema: str = "País", tempo_restante: str = "1:30") -> Image.Image:
         """Renderiza o canvas dentro de uma simulação visual da interface do jogo do Roblox."""
         tela_w, tela_h = 1280, 800
-        bg_y = np.linspace(0, 1, tela_h)[:, None]
-        bg_x = np.linspace(0, 1, tela_w)[None, :]
+        bg_y = np.linspace(0, 1, tela_h)[:, None, None]
         verde_base = np.array([98.0, 206.0, 92.0])[None, None, :]
         grad = np.broadcast_to(verde_base * (0.92 + 0.12 * (1.0 - bg_y)), (tela_h, tela_w, 3)).copy()
 
