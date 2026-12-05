@@ -1,8 +1,11 @@
+import os
 import urllib.parse
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
 from bs4 import BeautifulSoup
+from PIL import Image
+from io import BytesIO
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
@@ -19,23 +22,19 @@ except ImportError:
 
 class PesquisadorAutonomo:
     """
-    Pesquisador inteligente que investiga qualquer tema/objeto solicitado pelo usuário
-    (aparência, estrutura, proporções, cores, contexto e detalhes visuais) na web,
-    sem nenhum conteúdo pré-programado para o objeto.
+    Pesquisador multimodal: lê textos/artigos na web, identifica conceitos/partes
+    mencionados (e investiga o que eles são/como se parecem) e baixa imagens reais
+    de referência para a IA observar e aprender visualmente.
     """
 
     def __init__(self):
         self.headers = {
-            "User-Agent": "IAArtistaEducacional/1.0 (https://github.com/ia-artista; contato@exemplo.org) Python-Requests",
-            "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+            "User-Agent": "IAArtistaEducacional/1.1 (https://github.com/ia-artista; contato@exemplo.org) Python-Requests",
+            "Accept": "text/html,application/xhtml+xml,application/json,image/*;q=0.9,*/*;q=0.8",
             "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
         }
 
     def gerar_consultas_inteligentes(self, pedido: str) -> list:
-        """
-        Expande o pedido do usuário em múltiplas consultas de busca inteligentes
-        (fisionomia/estrutura, características visuais, cores/materiais e versão em inglês).
-        """
         termo = pedido.strip()
         return [
             f"{termo} características aparência forma estrutura física",
@@ -154,11 +153,6 @@ class PesquisadorAutonomo:
         return None
 
     def pesquisar_tema_completo(self, topico: str, subconsultas: list = None):
-        """
-        Executa pesquisa inteligente sobre o tópico pedido pelo usuário.
-        Se `subconsultas` não for passado, gera consultas automaticamente para investigar
-        tudo sobre o que o usuário quer desenhar.
-        """
         if subconsultas is None:
             subconsultas = self.gerar_consultas_inteligentes(topico)
 
@@ -204,3 +198,78 @@ class PesquisadorAutonomo:
         total_chars = sum(len(c["conteudo"]) for c in conhecimento_coletado)
         print(f"[PESQUISA INTELIGENTE] Concluída! {len(conhecimento_coletado)} fontes ({total_chars} caracteres).")
         return conhecimento_coletado
+
+    def pesquisar_conceito_mencionado(self, conceito: str):
+        """
+        Quando o texto menciona um elemento (ex.: 'olhos', 'mãos', 'rosto', 'cauda', 'asas'),
+        pesquisa o que esse elemento é, sua forma e como ele se parece.
+        """
+        print(f"  -> [Entendendo elemento] Pesquisando o que é e como é '{conceito}'...")
+        docs = []
+        for doc in self.buscar_wikipedia(f"{conceito} anatomia forma", lang="pt")[:1]:
+            docs.append(doc)
+        links = self.buscar_links_ddg(f"o que é {conceito} formato aparência características", max_resultados=2)
+        for titulo, url, snippet in links:
+            txt = self.extrair_texto_pagina(url)
+            if len(txt) > 150:
+                docs.append({"fonte": f"{titulo} ({url})", "conteudo": txt[:4000]})
+            elif snippet:
+                docs.append({"fonte": f"{titulo} ({url})", "conteudo": snippet})
+        return docs
+
+    def _baixar_imagem_segura(self, url: str, destino: str):
+        try:
+            with requests.get(url, headers=self.headers, timeout=(3, 5), stream=True) as resp:
+                if resp.status_code != 200:
+                    return None
+                ctype = resp.headers.get("Content-Type", "").lower()
+                if "image/" not in ctype:
+                    return None
+                buf = BytesIO()
+                lidos = 0
+                for chunk in resp.iter_content(chunk_size=8192):
+                    if chunk:
+                        buf.write(chunk)
+                        lidos += len(chunk)
+                        if lidos > 2_500_000:  # máx ~2.5MB por imagem
+                            return None
+                buf.seek(0)
+                img = Image.open(buf).convert("RGB")
+                if img.width < 80 or img.height < 80:
+                    return None
+                img.thumbnail((512, 512))
+                img.save(destino, format="PNG")
+                return destino
+        except Exception:
+            return None
+
+    def buscar_e_baixar_imagens(self, consulta: str, pasta_destino: str, max_imagens: int = 5):
+        """
+        Busca imagens reais na internet sobre o tema e salva localmente para a IA observar.
+        """
+        os.makedirs(pasta_destino, exist_ok=True)
+        print(f"  -> [Visão IA] Buscando imagens reais de referência para: '{consulta}'...")
+        candidatas = []
+
+        if HAS_DDGS:
+            try:
+                with DDGS() as ddgs:
+                    for r in ddgs.images(consulta, max_results=max_imagens * 3):
+                        img_url = r.get("image") or r.get("thumbnail")
+                        if img_url and img_url.startswith("http"):
+                            candidatas.append(img_url)
+            except Exception as e:
+                print(f"  -> [Visão IA] Aviso busca de imagens: {e}")
+
+        salvas = []
+        for idx, url in enumerate(candidatas):
+            if len(salvas) >= max_imagens:
+                break
+            arq = os.path.join(pasta_destino, f"ref_{idx + 1}.png")
+            res = self._baixar_imagem_segura(url, arq)
+            if res:
+                salvas.append(res)
+                print(f"     [👁️ Imagem vista] Salva referência visual: {os.path.basename(res)}")
+
+        print(f"  -> [Visão IA] {len(salvas)} imagem(ns) de referência carregada(s) para análise visual.")
+        return salvas

@@ -4,19 +4,13 @@ import zipfile
 import re
 from collections import Counter
 import numpy as np
+from PIL import Image, ImageFilter
 import torch
 import torch.nn as nn
 import torch.optim as optim
 
 
 class RedeNeuralArtista(nn.Module):
-    """
-    Rede Neural que recebe a representação semântica aprendida das pesquisas
-    (fisionomia + técnicas de arte realista) + ruído criativo/variação de ângulo,
-    e gera os parâmetros geométricos, de sombreamento, iluminação e proporção
-    para construir uma pintura realista traço a traço.
-    """
-
     def __init__(self, input_dim: int = 136, hidden_dim: int = 256, output_dim: int = 48):
         super().__init__()
         self.encoder_conhecimento = nn.Sequential(
@@ -31,7 +25,7 @@ class RedeNeuralArtista(nn.Module):
             nn.Linear(hidden_dim, hidden_dim),
             nn.GELU(),
             nn.Linear(hidden_dim, output_dim),
-            nn.Sigmoid()  # Saídas normalizadas [0, 1] para proporções, luz, sombra e curvas
+            nn.Sigmoid()
         )
 
     def forward(self, x):
@@ -40,11 +34,6 @@ class RedeNeuralArtista(nn.Module):
 
 
 class CerebroIA:
-    """
-    Gerencia a criação, treinamento, memória semântica e persistência em .zip
-    da Inteligência Artificial Artista.
-    """
-
     def __init__(self, caminho_zip: str = "ia_artista_memoria.zip"):
         self.caminho_zip = caminho_zip
         self.vocab = {}
@@ -54,7 +43,9 @@ class CerebroIA:
         }
         self.conceitos_extraidos = {
             "anatomia_baleia": {},
-            "tecnicas_realismo": {}
+            "tecnicas_realismo": {},
+            "elementos_compreendidos": {},
+            "analise_visual": {}
         }
         self.modelo = RedeNeuralArtista(input_dim=136, hidden_dim=256, output_dim=48)
         self.treinada = False
@@ -68,12 +59,6 @@ class CerebroIA:
         return re.findall(r"[a-zA-Zà-úÀ-Ú]{3,}", texto.lower())
 
     def extrair_conceitos_das_pesquisas(self, docs_baleias: list, docs_arte: list):
-        """
-        Analisa todo o texto pesquisado da internet para extrair:
-        1. Vocabulário e pesos TF/frequência
-        2. Características anatômicas e proporções descobertas sobre baleias
-        3. Princípios de luz, sombra, volume, textura e realismo descobertos
-        """
         self.base_conhecimento["baleias"] = docs_baleias
         self.base_conhecimento["arte_realista"] = docs_arte
 
@@ -86,13 +71,11 @@ class CerebroIA:
         cont_b = Counter(tokens_b)
         cont_a = Counter(tokens_a)
 
-        # Constrói vocabulário dinâmico com as 128 palavras mais relevantes aprendidas
         top_b = [w for w, _ in cont_b.most_common(64)]
         top_a = [w for w, _ in cont_a.most_common(64)]
         palavras_unicas = list(dict.fromkeys(top_b + top_a))[:128]
         self.vocab = {w: idx for idx, w in enumerate(palavras_unicas)}
 
-        # Mede a intensidade de conceitos descobertos nas leituras (sem valores fixos)
         def densidade(contador, total, termos):
             if total == 0:
                 return 0.5
@@ -124,10 +107,8 @@ class CerebroIA:
         print("  -> Técnicas de Realismo:", json.dumps(self.conceitos_extraidos["tecnicas_realismo"], indent=4))
 
     def _vetorizar_conhecimento(self, variacao_seed: int = 0) -> torch.Tensor:
-        """Transforma todo o conhecimento textual + conceitos extraídos em um tensor de entrada."""
         vec = np.zeros(136, dtype=np.float32)
 
-        # 128 dimensões do vocabulário aprendido
         todos_tokens = self._tokenizar(
             " ".join(d["conteudo"] for d in self.base_conhecimento["baleias"]) + " " +
             " ".join(d["conteudo"] for d in self.base_conhecimento["arte_realista"])
@@ -138,24 +119,18 @@ class CerebroIA:
             if idx < 128:
                 vec[idx] = cont.get(w, 0) / max_c
 
-        # 8 dimensões dos conceitos estruturais extraídos
         anat = list(self.conceitos_extraidos["anatomia_baleia"].values())
         real = list(self.conceitos_extraidos["tecnicas_realismo"].values())
         extras = (anat + real)[:8]
         for i, val in enumerate(extras):
             vec[128 + i] = float(val)
 
-        # Variação criativa controlada por desenho (pose/ângulo/iluminação)
         rng = np.random.default_rng(seed=42 + variacao_seed * 17)
         ruido = rng.normal(0, 0.04, size=136).astype(np.float32)
         vec = np.clip(vec + ruido, 0.0, 1.0)
         return torch.tensor(vec).unsqueeze(0)
 
     def treinar_rede_neural(self, epocas: int = 350):
-        """
-        Treina a rede neural para alinhar os traços gerados com os princípios
-        anatômicos e de iluminação realista extraídos da pesquisa.
-        """
         print(f"\n[CÉREBRO IA] Iniciando treinamento da Rede Neural ({epocas} épocas)...")
         optimizer = optim.AdamW(self.modelo.parameters(), lr=0.003, weight_decay=1e-4)
         loss_fn = nn.MSELoss()
@@ -163,19 +138,15 @@ class CerebroIA:
         anat = self.conceitos_extraidos["anatomia_baleia"]
         real = self.conceitos_extraidos["tecnicas_realismo"]
 
-        # Constrói o vetor-alvo baseado estritamente no que a IA descobriu nas pesquisas
         alvo_base = np.zeros(48, dtype=np.float32)
-        # Proporções anatômicas (índices 0..15)
         alvo_base[0:4] = anat.get("hidrodinamica_corpo", 0.7)
         alvo_base[4:8] = anat.get("nadadeira_caudal", 0.65)
         alvo_base[8:12] = anat.get("nadadeiras_peitorais", 0.75)
         alvo_base[12:16] = anat.get("pregas_ventrais", 0.6)
-        # Iluminação, sombra e textura realista (índices 16..35)
         alvo_base[16:21] = real.get("luz_e_sombra", 0.8)
         alvo_base[21:26] = real.get("degrade_tonal", 0.75)
         alvo_base[26:31] = real.get("textura_detalhe", 0.7)
         alvo_base[31:36] = real.get("perspectiva_volume", 0.75)
-        # Reflexo e atmosfera marinha (índices 36..47)
         alvo_base[36:42] = real.get("reflexo_especular", 0.7)
         alvo_base[42:48] = anat.get("ambiente_marinho", 0.8)
 
@@ -199,7 +170,6 @@ class CerebroIA:
         print("[CÉREBRO IA] Treinamento concluído! A IA internalizou a anatomia e o realismo.")
 
     def gerar_parametros_pintura(self, indice_desenho: int) -> np.ndarray:
-        """Gera um conjunto único de parâmetros neurais para cada desenho."""
         self.modelo.eval()
         with torch.no_grad():
             x = self._vetorizar_conhecimento(variacao_seed=indice_desenho * 100)
@@ -207,10 +177,6 @@ class CerebroIA:
         return saida
 
     def salvar_em_zip(self):
-        """
-        Empacota os pesos da rede neural (.pt), o vocabulário aprendido,
-        os conceitos extraídos e todo o material pesquisado dentro de um arquivo .zip.
-        """
         print(f"\n[CÉREBRO IA] Salvando toda a rede neural e conhecimento em '{self.caminho_zip}'...")
         temp_weights = "_temp_rede_neural.pt"
         temp_meta = "_temp_conhecimento.json"
@@ -221,12 +187,12 @@ class CerebroIA:
             "vocab": self.vocab,
             "conceitos_extraidos": self.conceitos_extraidos,
             "fontes_pesquisadas": {
-                "baleias": [d["fonte"] for d in self.base_conhecimento["baleias"]],
-                "arte_realista": [d["fonte"] for d in self.base_conhecimento["arte_realista"]],
+                "baleias": [d["fonte"] for d in self.base_conhecimento.get("baleias", [])],
+                "arte_realista": [d["fonte"] for d in self.base_conhecimento.get("arte_realista", [])],
             },
             "resumo_textos_aprendidos": {
-                "baleias": [d["conteudo"][:1500] for d in self.base_conhecimento["baleias"]],
-                "arte_realista": [d["conteudo"][:1500] for d in self.base_conhecimento["arte_realista"]],
+                "baleias": [d["conteudo"][:1500] for d in self.base_conhecimento.get("baleias", [])],
+                "arte_realista": [d["conteudo"][:1500] for d in self.base_conhecimento.get("arte_realista", [])],
             }
         }
         with open(temp_meta, "w", encoding="utf-8") as f:
@@ -241,11 +207,14 @@ class CerebroIA:
         print(f"[CÉREBRO IA] Arquivo '{self.caminho_zip}' salvo com sucesso!")
 
     def carregar_de_zip(self):
-        """Restaura a rede neural e a base de conhecimento a partir do .zip salvo."""
         print(f"[CÉREBRO IA] Carregando IA existente de '{self.caminho_zip}'...")
         with zipfile.ZipFile(self.caminho_zip, "r") as zf:
             with zf.open("rede_neural_artista.pt") as f_pt:
-                state = torch.load(f_pt, map_location="cpu")
+                try:
+                    state = torch.load(f_pt, map_location="cpu", weights_only=True)
+                except Exception:
+                    f_pt.seek(0)
+                    state = torch.load(f_pt, map_location="cpu", weights_only=False)
                 self.modelo.load_state_dict(state)
             with zf.open("conhecimento_aprendido.json") as f_json:
                 meta = json.load(f_json)
@@ -254,17 +223,89 @@ class CerebroIA:
                 self.conceitos_extraidos = meta.get("conceitos_extraidos", self.conceitos_extraidos)
         print("[CÉREBRO IA] Memória e Rede Neural restauradas com sucesso!")
 
-    def aprender_tema_sob_demanda(self, tema: str, docs_tema: list):
+    def identificar_elementos_no_texto(self, texto: str, limite: int = 3) -> list:
         """
-        Analisa o que foi pesquisado sobre o tema pedido pelo usuário e combina
-        com o conhecimento já aprendido de arte realista, mantendo o cérebro salvo.
+        Identifica partes visuais/anatômicas mencionadas no texto pesquisado
+        (ex.: olhos, rosto, mãos, cabelo, cauda, asas, bico) que a IA deve entender o que são.
         """
+        candidatos = [
+            "olhos", "rosto", "face", "cabelo", "barba", "mãos", "braços",
+            "cauda", "nadadeira", "asas", "bico", "orelhas", "pele", "corpo"
+        ]
+        tokens = set(self._tokenizar(texto))
+        encontrados = [c for c in candidatos if c in tokens]
+        return encontrados[:limite]
+
+    def registrar_compreensao_elementos(self, elementos_info: dict):
+        self.conceitos_extraidos["elementos_compreendidos"] = elementos_info
+
+    def aprender_visao_de_imagens(self, caminhos_imagens: list):
+        """
+        Analisa visualmente as imagens reais baixadas da web para extrair:
+        - Cores médias/dominantes do assunto
+        - Densidade de bordas/contornos reais (mapa de bordas)
+        - Proporção de luminosidade/contraste
+        """
+        if not caminhos_imagens:
+            self.conceitos_extraidos["analise_visual"] = {}
+            return None
+
+        cores_medias = []
+        densidades_borda = []
+        contrastes = []
+        mapa_bordas_acum = np.zeros((128, 128), dtype=np.float32)
+        cor_principal_acum = np.zeros((128, 128, 3), dtype=np.float32)
+        validas = 0
+
+        for p in caminhos_imagens:
+            try:
+                im = Image.open(p).convert("RGB")
+                im_128 = im.resize((128, 128))
+                arr = np.asarray(im_128, dtype=np.float32)
+
+                # Mapa de bordas (FindEdges) para capturar contornos e traços reais
+                edges = im_128.convert("L").filter(ImageFilter.FIND_EDGES)
+                edge_arr = np.asarray(edges, dtype=np.float32) / 255.0
+
+                cores_medias.append(arr.mean(axis=(0, 1)))
+                densidades_borda.append(float(edge_arr.mean()))
+                contrastes.append(float(arr.std() / 128.0))
+
+                mapa_bordas_acum += edge_arr
+                cor_principal_acum += arr
+                validas += 1
+            except Exception:
+                continue
+
+        if validas == 0:
+            self.conceitos_extraidos["analise_visual"] = {}
+            return None
+
+        mapa_bordas_norm = np.clip(mapa_bordas_acum / validas, 0.0, 1.0)
+        cor_media_rgb = (cor_principal_acum / validas).mean(axis=(0, 1)).tolist()
+
+        resumo_visual = {
+            "imagens_analisadas": validas,
+            "cor_media_rgb": [round(float(x), 1) for x in cor_media_rgb],
+            "densidade_bordas": round(float(np.mean(densidades_borda)), 4),
+            "contraste_visual": round(float(np.mean(contrastes)), 4),
+        }
+        self.conceitos_extraidos["analise_visual"] = resumo_visual
+        print("  -> [Visão IA] Padrão visual extraído:", resumo_visual)
+
+        return {
+            "mapa_bordas": mapa_bordas_norm,
+            "cor_media_rgb": np.array(cor_media_rgb, dtype=np.float32),
+            "densidade_bordas": float(np.mean(densidades_borda)),
+            "contraste_visual": float(np.mean(contrastes)),
+        }
+
+    def aprender_tema_sob_demanda(self, tema: str, docs_tema: list, dados_visuais: dict = None):
         self.base_conhecimento[tema] = docs_tema
         texto_tema = " ".join(d["conteudo"] for d in docs_tema)
         tokens_t = self._tokenizar(texto_tema)
         cont_t = Counter(tokens_t)
 
-        # Paletas e características visuais extraídas dinamicamente do texto pesquisado
         cores_detectadas = {
             "azul_marinho": cont_t.get("azul", 0) + cont_t.get("blue", 0) + cont_t.get("oceano", 0) + cont_t.get("ocean", 0),
             "verde_natureza": cont_t.get("verde", 0) + cont_t.get("green", 0) + cont_t.get("folha", 0) + cont_t.get("floresta", 0),
@@ -278,6 +319,10 @@ class CerebroIA:
         intensidade_detalhe = float(np.clip(len(set(tokens_t)) / max(1, total_t * 0.35), 0.25, 0.95))
         complexidade_forma = float(np.clip(len(tokens_t) / 6000.0, 0.25, 0.95))
 
+        if dados_visuais:
+            intensidade_detalhe = float(np.clip(0.5 * intensidade_detalhe + 0.5 * (dados_visuais["densidade_bordas"] * 3.0), 0.2, 0.98))
+            complexidade_forma = float(np.clip(0.5 * complexidade_forma + 0.5 * dados_visuais["contraste_visual"], 0.2, 0.98))
+
         self.conceitos_extraidos["ultimo_tema_pesquisado"] = {
             "tema": tema,
             "total_palavras_analisadas": len(tokens_t),
@@ -286,20 +331,14 @@ class CerebroIA:
             "cores_detectadas": cores_detectadas,
         }
 
-        # Atualiza vocabulário com palavras-chave do novo tema sem apagar o anterior
         novas_palavras = [w for w, _ in cont_t.most_common(32)]
-        palavras_atuais = list(self.vocab.keys())
         for w in novas_palavras:
             if w not in self.vocab and len(self.vocab) < 128:
                 self.vocab[w] = len(self.vocab)
 
         print(f"\n[CÉREBRO IA] Tema '{tema}' assimilado ({len(tokens_t)} palavras analisadas).")
-        print("  -> Destaques visuais encontrados:", cores_detectadas)
 
     def gerar_parametros_para_tema(self, tema: str, variacao: int = 1) -> np.ndarray:
-        """
-        Gera os parâmetros realistas usando a rede neural treinada + os sinais do tema pesquisado.
-        """
         self.modelo.eval()
         with torch.no_grad():
             x = self._vetorizar_conhecimento(variacao_seed=abs(hash(tema)) % 1000 + variacao * 31)
@@ -310,7 +349,6 @@ class CerebroIA:
         complexidade = float(info_tema.get("complexidade_forma", 0.6))
         detalhe = float(info_tema.get("intensidade_detalhe", 0.6))
 
-        # Codifica características do tema nos parâmetros de saída para o pintor realista usar
         base[0] = np.clip(0.35 + 0.55 * complexidade, 0.1, 0.99)
         base[1] = np.clip(0.35 + 0.55 * detalhe, 0.1, 0.99)
         soma_cores = max(1, sum(cores.values()))
