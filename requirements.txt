@@ -1,0 +1,10 @@
+requests
+beautifulsoup4
+duckduckgo-search
+torch
+torchvision
+numpy
+pillow
+matplotlib
+scikit-learn
+pyautogui

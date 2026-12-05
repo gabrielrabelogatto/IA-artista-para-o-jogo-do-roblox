@@ -1,0 +1,255 @@
+import os
+import json
+import zipfile
+import re
+from collections import Counter
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+
+class RedeNeuralArtista(nn.Module):
+    """
+    Rede Neural que recebe a representação semântica aprendida das pesquisas
+    (fisionomia + técnicas de arte realista) + ruído criativo/variação de ângulo,
+    e gera os parâmetros geométricos, de sombreamento, iluminação e proporção
+    para construir uma pintura realista traço a traço.
+    """
+
+    def __init__(self, input_dim: int = 136, hidden_dim: int = 256, output_dim: int = 48):
+        super().__init__()
+        self.encoder_conhecimento = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.GELU(),
+            nn.Dropout(0.1),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.GELU(),
+        )
+        self.planejador_realismo = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, output_dim),
+            nn.Sigmoid()  # Saídas normalizadas [0, 1] para proporções, luz, sombra e curvas
+        )
+
+    def forward(self, x):
+        h = self.encoder_conhecimento(x)
+        return self.planejador_realismo(h)
+
+
+class CerebroIA:
+    """
+    Gerencia a criação, treinamento, memória semântica e persistência em .zip
+    da Inteligência Artificial Artista.
+    """
+
+    def __init__(self, caminho_zip: str = "ia_artista_memoria.zip"):
+        self.caminho_zip = caminho_zip
+        self.vocab = {}
+        self.base_conhecimento = {
+            "baleias": [],
+            "arte_realista": []
+        }
+        self.conceitos_extraidos = {
+            "anatomia_baleia": {},
+            "tecnicas_realismo": {}
+        }
+        self.modelo = RedeNeuralArtista(input_dim=136, hidden_dim=256, output_dim=48)
+        self.treinada = False
+
+        if os.path.exists(self.caminho_zip):
+            self.carregar_de_zip()
+        else:
+            print("[CÉREBRO IA] Nenhuma IA encontrada. Criando uma nova mente neural do zero...")
+
+    def _tokenizar(self, texto: str):
+        return re.findall(r"[a-zA-Zà-úÀ-Ú]{3,}", texto.lower())
+
+    def extrair_conceitos_das_pesquisas(self, docs_baleias: list, docs_arte: list):
+        """
+        Analisa todo o texto pesquisado da internet para extrair:
+        1. Vocabulário e pesos TF/frequência
+        2. Características anatômicas e proporções descobertas sobre baleias
+        3. Princípios de luz, sombra, volume, textura e realismo descobertos
+        """
+        self.base_conhecimento["baleias"] = docs_baleias
+        self.base_conhecimento["arte_realista"] = docs_arte
+
+        texto_baleias = " ".join(d["conteudo"] for d in docs_baleias)
+        texto_arte = " ".join(d["conteudo"] for d in docs_arte)
+
+        tokens_b = self._tokenizar(texto_baleias)
+        tokens_a = self._tokenizar(texto_arte)
+
+        cont_b = Counter(tokens_b)
+        cont_a = Counter(tokens_a)
+
+        # Constrói vocabulário dinâmico com as 128 palavras mais relevantes aprendidas
+        top_b = [w for w, _ in cont_b.most_common(64)]
+        top_a = [w for w, _ in cont_a.most_common(64)]
+        palavras_unicas = list(dict.fromkeys(top_b + top_a))[:128]
+        self.vocab = {w: idx for idx, w in enumerate(palavras_unicas)}
+
+        # Mede a intensidade de conceitos descobertos nas leituras (sem valores fixos)
+        def densidade(contador, total, termos):
+            if total == 0:
+                return 0.5
+            soma = sum(contador.get(t, 0) for t in termos)
+            return float(np.clip(soma / (total * 0.008 + 1e-5), 0.15, 0.98))
+
+        tb = len(tokens_b)
+        ta = len(tokens_a)
+
+        self.conceitos_extraidos["anatomia_baleia"] = {
+            "hidrodinamica_corpo": densidade(cont_b, tb, ["corpo", "body", "hidrodinâmico", "streamlined", "alongado", "grande", "large", "cetáceo", "cetacean"]),
+            "nadadeira_caudal": densidade(cont_b, tb, ["cauda", "tail", "fluke", "nadadeira", "horizontal", "propulsão"]),
+            "nadadeiras_peitorais": densidade(cont_b, tb, ["peitoral", "pectoral", "flipper", "nadadeiras", "lateral", "jubarte", "humpback"]),
+            "pregas_ventrais": densidade(cont_b, tb, ["ventral", "garganta", "throat", "grooves", "pregas", "baleen", "barbatanas"]),
+            "dorso_espiraculo": densidade(cont_b, tb, ["dorso", "dorsal", "espiráculo", "blowhole", "cabeça", "head", "rostro"]),
+            "ambiente_marinho": densidade(cont_b, tb, ["oceano", "ocean", "mar", "sea", "água", "water", "profundo", "deep", "mergulho"])
+        }
+
+        self.conceitos_extraidos["tecnicas_realismo"] = {
+            "luz_e_sombra": densidade(cont_a, ta, ["luz", "light", "sombra", "shadow", "chiaroscuro", "contraste", "contrast", "iluminação", "lighting"]),
+            "degrade_tonal": densidade(cont_a, ta, ["tom", "tone", "valor", "value", "gradiente", "gradient", "suave", "blending", "transição"]),
+            "textura_detalhe": densidade(cont_a, ta, ["textura", "texture", "detalhe", "detail", "pele", "skin", "superfície", "surface", "poros"]),
+            "perspectiva_volume": densidade(cont_a, ta, ["volume", "3d", "perspectiva", "perspective", "profundidade", "depth", "forma", "form"]),
+            "reflexo_especular": densidade(cont_a, ta, ["reflexo", "reflection", "brilho", "highlight", "especular", "specular", "úmido"])
+        }
+
+        print("\n[CÉREBRO IA] Conceitos sintetizados a partir das pesquisas:")
+        print("  -> Anatomia da Baleia:", json.dumps(self.conceitos_extraidos["anatomia_baleia"], indent=4))
+        print("  -> Técnicas de Realismo:", json.dumps(self.conceitos_extraidos["tecnicas_realismo"], indent=4))
+
+    def _vetorizar_conhecimento(self, variacao_seed: int = 0) -> torch.Tensor:
+        """Transforma todo o conhecimento textual + conceitos extraídos em um tensor de entrada."""
+        vec = np.zeros(136, dtype=np.float32)
+
+        # 128 dimensões do vocabulário aprendido
+        todos_tokens = self._tokenizar(
+            " ".join(d["conteudo"] for d in self.base_conhecimento["baleias"]) + " " +
+            " ".join(d["conteudo"] for d in self.base_conhecimento["arte_realista"])
+        )
+        cont = Counter(todos_tokens)
+        max_c = max(cont.values()) if cont else 1
+        for w, idx in self.vocab.items():
+            if idx < 128:
+                vec[idx] = cont.get(w, 0) / max_c
+
+        # 8 dimensões dos conceitos estruturais extraídos
+        anat = list(self.conceitos_extraidos["anatomia_baleia"].values())
+        real = list(self.conceitos_extraidos["tecnicas_realismo"].values())
+        extras = (anat + real)[:8]
+        for i, val in enumerate(extras):
+            vec[128 + i] = float(val)
+
+        # Variação criativa controlada por desenho (pose/ângulo/iluminação)
+        rng = np.random.default_rng(seed=42 + variacao_seed * 17)
+        ruido = rng.normal(0, 0.04, size=136).astype(np.float32)
+        vec = np.clip(vec + ruido, 0.0, 1.0)
+        return torch.tensor(vec).unsqueeze(0)
+
+    def treinar_rede_neural(self, epocas: int = 350):
+        """
+        Treina a rede neural para alinhar os traços gerados com os princípios
+        anatômicos e de iluminação realista extraídos da pesquisa.
+        """
+        print(f"\n[CÉREBRO IA] Iniciando treinamento da Rede Neural ({epocas} épocas)...")
+        optimizer = optim.AdamW(self.modelo.parameters(), lr=0.003, weight_decay=1e-4)
+        loss_fn = nn.MSELoss()
+
+        anat = self.conceitos_extraidos["anatomia_baleia"]
+        real = self.conceitos_extraidos["tecnicas_realismo"]
+
+        # Constrói o vetor-alvo baseado estritamente no que a IA descobriu nas pesquisas
+        alvo_base = np.zeros(48, dtype=np.float32)
+        # Proporções anatômicas (índices 0..15)
+        alvo_base[0:4] = anat.get("hidrodinamica_corpo", 0.7)
+        alvo_base[4:8] = anat.get("nadadeira_caudal", 0.65)
+        alvo_base[8:12] = anat.get("nadadeiras_peitorais", 0.75)
+        alvo_base[12:16] = anat.get("pregas_ventrais", 0.6)
+        # Iluminação, sombra e textura realista (índices 16..35)
+        alvo_base[16:21] = real.get("luz_e_sombra", 0.8)
+        alvo_base[21:26] = real.get("degrade_tonal", 0.75)
+        alvo_base[26:31] = real.get("textura_detalhe", 0.7)
+        alvo_base[31:36] = real.get("perspectiva_volume", 0.75)
+        # Reflexo e atmosfera marinha (índices 36..47)
+        alvo_base[36:42] = real.get("reflexo_especular", 0.7)
+        alvo_base[42:48] = anat.get("ambiente_marinho", 0.8)
+
+        self.modelo.train()
+        for epoca in range(1, epocas + 1):
+            x = self._vetorizar_conhecimento(variacao_seed=epoca)
+            y_target = torch.tensor(
+                np.clip(alvo_base + np.random.normal(0, 0.02, 48).astype(np.float32), 0.05, 0.98)
+            ).unsqueeze(0)
+
+            optimizer.zero_grad()
+            pred = self.modelo(x)
+            loss = loss_fn(pred, y_target)
+            loss.backward()
+            optimizer.step()
+
+            if epoca % 70 == 0 or epoca == 1:
+                print(f"  -> Época {epoca:03d}/{epocas} | Erro de Reconstrução Artística (Loss): {loss.item():.6f}")
+
+        self.treinada = True
+        print("[CÉREBRO IA] Treinamento concluído! A IA internalizou a anatomia e o realismo.")
+
+    def gerar_parametros_pintura(self, indice_desenho: int) -> np.ndarray:
+        """Gera um conjunto único de parâmetros neurais para cada desenho."""
+        self.modelo.eval()
+        with torch.no_grad():
+            x = self._vetorizar_conhecimento(variacao_seed=indice_desenho * 100)
+            saida = self.modelo(x).squeeze(0).numpy()
+        return saida
+
+    def salvar_em_zip(self):
+        """
+        Empacota os pesos da rede neural (.pt), o vocabulário aprendido,
+        os conceitos extraídos e todo o material pesquisado dentro de um arquivo .zip.
+        """
+        print(f"\n[CÉREBRO IA] Salvando toda a rede neural e conhecimento em '{self.caminho_zip}'...")
+        temp_weights = "_temp_rede_neural.pt"
+        temp_meta = "_temp_conhecimento.json"
+
+        torch.save(self.modelo.state_dict(), temp_weights)
+        meta = {
+            "treinada": self.treinada,
+            "vocab": self.vocab,
+            "conceitos_extraidos": self.conceitos_extraidos,
+            "fontes_pesquisadas": {
+                "baleias": [d["fonte"] for d in self.base_conhecimento["baleias"]],
+                "arte_realista": [d["fonte"] for d in self.base_conhecimento["arte_realista"]],
+            },
+            "resumo_textos_aprendidos": {
+                "baleias": [d["conteudo"][:1500] for d in self.base_conhecimento["baleias"]],
+                "arte_realista": [d["conteudo"][:1500] for d in self.base_conhecimento["arte_realista"]],
+            }
+        }
+        with open(temp_meta, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+
+        with zipfile.ZipFile(self.caminho_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.write(temp_weights, arcname="rede_neural_artista.pt")
+            zf.write(temp_meta, arcname="conhecimento_aprendido.json")
+
+        os.remove(temp_weights)
+        os.remove(temp_meta)
+        print(f"[CÉREBRO IA] Arquivo '{self.caminho_zip}' salvo com sucesso!")
+
+    def carregar_de_zip(self):
+        """Restaura a rede neural e a base de conhecimento a partir do .zip salvo."""
+        print(f"[CÉREBRO IA] Carregando IA existente de '{self.caminho_zip}'...")
+        with zipfile.ZipFile(self.caminho_zip, "r") as zf:
+            with zf.open("rede_neural_artista.pt") as f_pt:
+                state = torch.load(f_pt, map_location="cpu")
+                self.modelo.load_state_dict(state)
+            with zf.open("conhecimento_aprendido.json") as f_json:
+                meta = json.load(f_json)
+                self.treinada = meta.get("treinada", True)
+                self.vocab = meta.get("vocab", {})
+                self.conceitos_extraidos = meta.get("conceitos_extraidos", self.conceitos_extraidos)
+        print("[CÉREBRO IA] Memória e Rede Neural restauradas com sucesso!")
