@@ -1,4 +1,3 @@
-import time
 import urllib.parse
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -20,18 +19,30 @@ except ImportError:
 
 class PesquisadorAutonomo:
     """
-    Módulo responsável por pesquisar livremente na internet sobre qualquer tema
-    (fisionomia de objetos/animais, técnicas de arte realista, etc.)
-    sem nenhum texto pré-pronto embutido no código.
+    Pesquisador inteligente que investiga qualquer tema/objeto solicitado pelo usuário
+    (aparência, estrutura, proporções, cores, contexto e detalhes visuais) na web,
+    sem nenhum conteúdo pré-programado para o objeto.
     """
 
     def __init__(self):
-        # User-Agent conforme política da Wikimedia e navegadores modernos
         self.headers = {
             "User-Agent": "IAArtistaEducacional/1.0 (https://github.com/ia-artista; contato@exemplo.org) Python-Requests",
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7",
         }
+
+    def gerar_consultas_inteligentes(self, pedido: str) -> list:
+        """
+        Expande o pedido do usuário em múltiplas consultas de busca inteligentes
+        (fisionomia/estrutura, características visuais, cores/materiais e versão em inglês).
+        """
+        termo = pedido.strip()
+        return [
+            f"{termo} características aparência forma estrutura física",
+            f"{termo} anatomia detalhes visuais cores textura",
+            f"{termo} how it looks appearance structure details",
+            f"{termo} physical characteristics visual features",
+        ]
 
     def buscar_links_ddg(self, consulta: str, max_resultados: int = 4):
         urls = []
@@ -66,7 +77,6 @@ class PesquisadorAutonomo:
         return urls
 
     def buscar_wikipedia(self, termo: str, lang: str = "pt"):
-        """Consulta a API aberta da Wikipedia com tratamento seguro e User-Agent válido."""
         resultados = []
         try:
             search_url = f"https://{lang}.wikipedia.org/w/api.php"
@@ -106,10 +116,6 @@ class PesquisadorAutonomo:
         return resultados
 
     def extrair_texto_pagina(self, url: str) -> str:
-        """
-        Baixa a página com timeout curto (connect=3s, read=5s) e limite máximo de 350 KB,
-        impedindo que sites lentos ou arquivos pesados travem o programa.
-        """
         try:
             with requests.get(url, headers=self.headers, timeout=(3, 5), stream=True) as resp:
                 if resp.status_code != 200:
@@ -120,7 +126,7 @@ class PesquisadorAutonomo:
 
                 chunks = []
                 bytes_lidos = 0
-                limite_bytes = 350 * 1024  # 350 KB máximo por página
+                limite_bytes = 350 * 1024
                 for chunk in resp.iter_content(chunk_size=8192, decode_unicode=True):
                     if chunk:
                         chunks.append(chunk)
@@ -147,18 +153,21 @@ class PesquisadorAutonomo:
             return ("snippet", titulo, url, snippet)
         return None
 
-    def pesquisar_tema_completo(self, topico: str, subconsultas: list):
+    def pesquisar_tema_completo(self, topico: str, subconsultas: list = None):
         """
-        Executa uma varredura rápida e paralela na web sobre o tópico e suas subconsultas,
-        retornando todo o conhecimento bruto coletado para a IA processar e aprender.
+        Executa pesquisa inteligente sobre o tópico pedido pelo usuário.
+        Se `subconsultas` não for passado, gera consultas automaticamente para investigar
+        tudo sobre o que o usuário quer desenhar.
         """
+        if subconsultas is None:
+            subconsultas = self.gerar_consultas_inteligentes(topico)
+
         print(f"\n{'='*60}")
-        print(f"[IA PESQUISANDO] Iniciando pesquisa profunda sobre: {topico.upper()}")
+        print(f"[PESQUISA INTELIGENTE] Investigando tudo sobre: {topico.upper()}")
         print(f"{'='*60}")
 
         conhecimento_coletado = []
 
-        # 1. Busca enciclopédica aberta (PT e EN) com termo principal + tópico completo
         termo_base = topico.split()[0] if topico else topico
         for lang in ["pt", "en"]:
             for consulta_wiki in dict.fromkeys([termo_base, topico]):
@@ -168,19 +177,17 @@ class PesquisadorAutonomo:
                         print(f"  -> Lido artigo: {doc['fonte']} ({len(doc['conteudo'])} caracteres)")
                         conhecimento_coletado.append(doc)
 
-        # 2. Coleta links de todas as subconsultas
         todos_links = []
         urls_vistas = set()
         for consulta in subconsultas:
-            print(f"  -> Buscando na web: '{consulta}'...")
+            print(f"  -> Busca inteligente: '{consulta}'...")
             links = self.buscar_links_ddg(consulta, max_resultados=4)
             for titulo, url, snippet in links:
                 if url not in urls_vistas:
                     urls_vistas.add(url)
                     todos_links.append((titulo, url, snippet))
 
-        # 3. Baixa e lê as páginas em paralelo (até 6 simultâneas, sem travar)
-        print(f"  -> Lendo {len(todos_links)} páginas encontradas em paralelo...")
+        print(f"  -> Lendo {len(todos_links)} páginas em paralelo...")
         with ThreadPoolExecutor(max_workers=6) as executor:
             futuros = [executor.submit(self._processar_link, item) for item in todos_links]
             for fut in as_completed(futuros):
@@ -195,5 +202,5 @@ class PesquisadorAutonomo:
                     })
 
         total_chars = sum(len(c["conteudo"]) for c in conhecimento_coletado)
-        print(f"[IA PESQUISANDO] Pesquisa concluída! {len(conhecimento_coletado)} fontes lidas ({total_chars} caracteres).")
+        print(f"[PESQUISA INTELIGENTE] Concluída! {len(conhecimento_coletado)} fontes ({total_chars} caracteres).")
         return conhecimento_coletado

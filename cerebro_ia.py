@@ -253,3 +253,69 @@ class CerebroIA:
                 self.vocab = meta.get("vocab", {})
                 self.conceitos_extraidos = meta.get("conceitos_extraidos", self.conceitos_extraidos)
         print("[CÉREBRO IA] Memória e Rede Neural restauradas com sucesso!")
+
+    def aprender_tema_sob_demanda(self, tema: str, docs_tema: list):
+        """
+        Analisa o que foi pesquisado sobre o tema pedido pelo usuário e combina
+        com o conhecimento já aprendido de arte realista, mantendo o cérebro salvo.
+        """
+        self.base_conhecimento[tema] = docs_tema
+        texto_tema = " ".join(d["conteudo"] for d in docs_tema)
+        tokens_t = self._tokenizar(texto_tema)
+        cont_t = Counter(tokens_t)
+
+        # Paletas e características visuais extraídas dinamicamente do texto pesquisado
+        cores_detectadas = {
+            "azul_marinho": cont_t.get("azul", 0) + cont_t.get("blue", 0) + cont_t.get("oceano", 0) + cont_t.get("ocean", 0),
+            "verde_natureza": cont_t.get("verde", 0) + cont_t.get("green", 0) + cont_t.get("folha", 0) + cont_t.get("floresta", 0),
+            "vermelho_quente": cont_t.get("vermelho", 0) + cont_t.get("red", 0) + cont_t.get("laranja", 0) + cont_t.get("ouro", 0),
+            "terra_madeira": cont_t.get("marrom", 0) + cont_t.get("brown", 0) + cont_t.get("terra", 0) + cont_t.get("madeira", 0),
+            "claro_neve_luz": cont_t.get("branco", 0) + cont_t.get("white", 0) + cont_t.get("prata", 0) + cont_t.get("luz", 0),
+            "escuro_sombra": cont_t.get("preto", 0) + cont_t.get("black", 0) + cont_t.get("escuro", 0) + cont_t.get("dark", 0),
+        }
+
+        total_t = max(1, len(tokens_t))
+        intensidade_detalhe = float(np.clip(len(set(tokens_t)) / max(1, total_t * 0.35), 0.25, 0.95))
+        complexidade_forma = float(np.clip(len(tokens_t) / 6000.0, 0.25, 0.95))
+
+        self.conceitos_extraidos["ultimo_tema_pesquisado"] = {
+            "tema": tema,
+            "total_palavras_analisadas": len(tokens_t),
+            "complexidade_forma": complexidade_forma,
+            "intensidade_detalhe": intensidade_detalhe,
+            "cores_detectadas": cores_detectadas,
+        }
+
+        # Atualiza vocabulário com palavras-chave do novo tema sem apagar o anterior
+        novas_palavras = [w for w, _ in cont_t.most_common(32)]
+        palavras_atuais = list(self.vocab.keys())
+        for w in novas_palavras:
+            if w not in self.vocab and len(self.vocab) < 128:
+                self.vocab[w] = len(self.vocab)
+
+        print(f"\n[CÉREBRO IA] Tema '{tema}' assimilado ({len(tokens_t)} palavras analisadas).")
+        print("  -> Destaques visuais encontrados:", cores_detectadas)
+
+    def gerar_parametros_para_tema(self, tema: str, variacao: int = 1) -> np.ndarray:
+        """
+        Gera os parâmetros realistas usando a rede neural treinada + os sinais do tema pesquisado.
+        """
+        self.modelo.eval()
+        with torch.no_grad():
+            x = self._vetorizar_conhecimento(variacao_seed=abs(hash(tema)) % 1000 + variacao * 31)
+            base = self.modelo(x).squeeze(0).numpy().copy()
+
+        info_tema = self.conceitos_extraidos.get("ultimo_tema_pesquisado", {})
+        cores = info_tema.get("cores_detectadas", {})
+        complexidade = float(info_tema.get("complexidade_forma", 0.6))
+        detalhe = float(info_tema.get("intensidade_detalhe", 0.6))
+
+        # Codifica características do tema nos parâmetros de saída para o pintor realista usar
+        base[0] = np.clip(0.35 + 0.55 * complexidade, 0.1, 0.99)
+        base[1] = np.clip(0.35 + 0.55 * detalhe, 0.1, 0.99)
+        soma_cores = max(1, sum(cores.values()))
+        chaves_cor = ["azul_marinho", "verde_natureza", "vermelho_quente", "terra_madeira", "claro_neve_luz", "escuro_sombra"]
+        for idx_c, chave in enumerate(chaves_cor):
+            base[40 + idx_c] = float(np.clip(cores.get(chave, 0) / soma_cores, 0.0, 1.0))
+
+        return base

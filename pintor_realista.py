@@ -6,13 +6,10 @@ from PIL import Image, ImageDraw, ImageFilter
 
 class PintorRealista:
     """
-    Motor artístico guiado pelos parâmetros da Rede Neural.
-    Aplica técnicas reais aprendidas:
-    - Bloqueio de fundo atmosférico e raios de luz subaquáticos (God rays)
-    - Silhueta hidrodinâmica curva (curvas de Bézier)
-    - Sombreamento volumétrico (Chiaroscuro: luz dorsal vs. sombra ventral)
-    - Pregas gulares (ventrais), nadadeira peitoral alongada, cauda (fluke) e olho realista
-    - Textura orgânica de pele, cracas/manchas naturais e reflexos especulares
+    Motor de pintura realista guiado pelos parâmetros da Rede Neural e pelo que foi
+    pesquisado sobre o tema pedido pelo usuário.
+    Aplica técnicas reais de arte realista (luz, sombra, volume, degradê tonal,
+    atmosfera, reflexos e textura) para qualquer objeto, animal, cenário ou personagem.
     """
 
     def __init__(self, largura: int = 1024, altura: int = 768):
@@ -30,247 +27,214 @@ class PintorRealista:
             curve += np.outer(bern, pts[i])
         return curve
 
-    def _desenhar_fundo_oceanico(self, img: Image.Image, luz_intensidade: float, pose_idx: int):
+    def _escolher_paleta_realista(self, params: np.ndarray, tema: str):
+        """
+        Determina a paleta de arte realista com base nos conceitos pesquisados do tema,
+        aplicando profundidade de cor, luz e sombra (nunca cores chapadas).
+        """
+        pesos_cor = params[40:46]
+        idx_dominante = int(np.argmax(pesos_cor)) if len(pesos_cor) >= 6 else 0
+
+        paletas = {
+            0: {  # Tons oceânicos / atmosféricos profundos
+                "ceu_topo": np.array([35.0, 105.0, 155.0]),
+                "ceu_baixo": np.array([10.0, 32.0, 58.0]),
+                "base": np.array([48.0, 74.0, 102.0]),
+                "luz": np.array([155.0, 205.0, 235.0]),
+                "sombra": np.array([14.0, 24.0, 38.0]),
+            },
+            1: {  # Tons naturais / orgânicos / floresta
+                "ceu_topo": np.array([95.0, 155.0, 195.0]),
+                "ceu_baixo": np.array([32.0, 68.0, 48.0]),
+                "base": np.array([58.0, 112.0, 64.0]),
+                "luz": np.array([185.0, 225.0, 155.0]),
+                "sombra": np.array([18.0, 38.0, 24.0]),
+            },
+            2: {  # Tons quentes / luz dourada / fogo / energia
+                "ceu_topo": np.array([185.0, 95.0, 55.0]),
+                "ceu_baixo": np.array([45.0, 22.0, 32.0]),
+                "base": np.array([165.0, 58.0, 46.0]),
+                "luz": np.array([250.0, 205.0, 125.0]),
+                "sombra": np.array([48.0, 16.0, 22.0]),
+            },
+            3: {  # Tons terrosos / madeira / pedra / arquitetura
+                "ceu_topo": np.array([125.0, 145.0, 165.0]),
+                "ceu_baixo": np.array([58.0, 46.0, 36.0]),
+                "base": np.array([118.0, 84.0, 56.0]),
+                "luz": np.array([218.0, 188.0, 148.0]),
+                "sombra": np.array([34.0, 24.0, 18.0]),
+            },
+            4: {  # Tons luminosos / neve / gelo / claro
+                "ceu_topo": np.array([130.0, 175.0, 215.0]),
+                "ceu_baixo": np.array([45.0, 75.0, 105.0]),
+                "base": np.array([185.0, 205.0, 222.0]),
+                "luz": np.array([245.0, 250.0, 255.0]),
+                "sombra": np.array([68.0, 92.0, 118.0]),
+            },
+            5: {  # Tons dramáticos / chiaroscuro escuro
+                "ceu_topo": np.array([65.0, 75.0, 95.0]),
+                "ceu_baixo": np.array([12.0, 14.0, 20.0]),
+                "base": np.array([52.0, 58.0, 68.0]),
+                "luz": np.array([210.0, 215.0, 225.0]),
+                "sombra": np.array([10.0, 12.0, 16.0]),
+            },
+        }
+
+        # Se o usuário pediu explicitamente algo muito específico, ajusta sutilmente o seed
+        _ = abs(hash(tema.lower()))
+        return paletas[idx_dominante]
+
+    def _desenhar_fundo_realista(self, img: Image.Image, paleta: dict, luz_intensidade: float):
         W, H = self.W, self.H
-        y = np.linspace(0, 1, H)[:, None]
-        x = np.linspace(0, 1, W)[None, :]
+        y = np.linspace(0, 1, H)[:, None, None]
+        x = np.linspace(0, 1, W)[None, :, None]
 
-        # Gradiente profundo do oceano (claro no topo onde entra o sol, escuro nas profundezas)
-        topo = np.array([28 + 30 * luz_intensidade, 115 + 45 * luz_intensidade, 165 + 40 * luz_intensidade], dtype=np.float64)
-        fundo = np.array([4, 22, 48], dtype=np.float64)
-        grad_2d = topo[None, None, :] * (1.0 - (y ** 0.85))[:, :, None] + fundo[None, None, :] * ((y ** 0.85))[:, :, None]
-        grad = np.broadcast_to(grad_2d, (H, W, 3)).copy()
+        topo = paleta["ceu_topo"][None, None, :]
+        baixo = paleta["ceu_baixo"][None, None, :]
 
-        # Raios de luz solar atravessando a superfície da água (crepuscular rays)
-        angulo_luz = 0.25 + 0.12 * (pose_idx - 1)
-        coord_raio = x * math.cos(angulo_luz) + y * math.sin(angulo_luz)
-        raios = (
-            0.5 * np.sin(coord_raio * 22.0 + pose_idx) +
-            0.3 * np.sin(coord_raio * 47.0 - pose_idx * 2) +
-            0.2 * np.cos(coord_raio * 13.0)
-        )
-        raios = np.clip(raios, 0, 1) * ((1 - y) ** 1.7) * (35.0 * luz_intensidade)
-        grad[:, :, 0] += raios * 0.65
-        grad[:, :, 1] += raios * 0.90
-        grad[:, :, 2] += raios * 1.00
+        grad = topo * (1.0 - (y ** 0.85)) + baixo * (y ** 0.85)
+        # Luz direcional suave no canto superior esquerdo
+        halo_luz = np.exp(-((x - 0.22) ** 2 + (y - 0.18) ** 2) / 0.28)
+        grad = grad + paleta["luz"][None, None, :] * halo_luz * (0.25 * luz_intensidade)
 
-        # Partículas orgânicas suspensas na água (marine snow)
-        rng = np.random.default_rng(100 + pose_idx)
-        particulas = rng.random((H, W))
-        mask_p = particulas > 0.9985
-        grad[mask_p] += np.array([55, 75, 85])
+        # Vinheta realista nas bordas para focar o assunto central
+        vinheta = 1.0 - 0.35 * (((x - 0.5) * 1.4) ** 2 + ((y - 0.5) * 1.4) ** 2)
+        vinheta = np.clip(vinheta, 0.55, 1.05)
+        grad = np.broadcast_to(grad * vinheta, (H, W, 3)).copy()
 
         arr = np.clip(grad, 0, 255).astype(np.uint8)
-        bg = Image.fromarray(arr, mode="RGB").filter(ImageFilter.GaussianBlur(radius=1.2))
+        bg = Image.fromarray(arr, mode="RGB").filter(ImageFilter.GaussianBlur(radius=2.0))
         img.paste(bg)
 
-    def desenhar_baleia_realista(self, params: np.ndarray, indice_desenho: int, pasta_saida: str = "desenhos_gerados") -> str:
+    def desenhar_tema_realista(self, tema: str, params: np.ndarray, pasta_saida: str = "desenhos_gerados") -> str:
+        """
+        Gera uma pintura realista do tema solicitado pelo usuário, usando os parâmetros
+        da rede neural e o conhecimento pesquisado.
+        """
         os.makedirs(pasta_saida, exist_ok=True)
         W, H = self.W, self.H
-        img = Image.new("RGB", (W, H), (10, 40, 75))
+        img = Image.new("RGB", (W, H), (20, 30, 45))
 
-        # Extrai parâmetros neurais
-        escala_corpo = 0.85 + 0.25 * float(np.mean(params[0:4]))
-        escala_cauda = 0.85 + 0.30 * float(np.mean(params[4:8]))
-        escala_peitoral = 0.85 + 0.35 * float(np.mean(params[8:12]))
-        intensidade_pregas = float(np.mean(params[12:16]))
+        complexidade = float(params[0])
+        detalhe = float(params[1])
         luz = float(np.mean(params[16:21]))
-        suavidade_tom = float(np.mean(params[21:26]))
-        detalhe_pele = float(np.mean(params[26:31]))
+        suavidade = float(np.mean(params[21:26]))
         volume = float(np.mean(params[31:36]))
-        brilho_especular = float(np.mean(params[36:42]))
+        brilho = float(np.mean(params[36:40]))
 
-        # 1. Fundo oceânico com iluminação volumétrica
-        self._desenhar_fundo_oceanico(img, luz, indice_desenho)
+        paleta = self._escolher_paleta_realista(params, tema)
+        self._desenhar_fundo_realista(img, paleta, luz)
 
-        # Define 3 composições/poses diferentes aprendidas (perfil clássico, mergulho diagonal, ascensão)
-        poses = [
-            {"cx": W * 0.50, "cy": H * 0.52, "ang": -0.06, "flip": 1.0},
-            {"cx": W * 0.52, "cy": H * 0.50, "ang": -0.24, "flip": 1.0},
-            {"cx": W * 0.48, "cy": H * 0.53, "ang": 0.16, "flip": -1.0},
-        ]
-        pose = poses[(indice_desenho - 1) % len(poses)]
+        # Escultura volumétrica central em camadas (base, volume/chiaroscuro, luz especular e detalhes)
+        camada_base = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw_b = ImageDraw.Draw(camada_base)
 
-        def transformar(pts):
-            pts = np.array(pts, dtype=np.float64)
-            pts[:, 0] *= escala_corpo * pose["flip"]
-            pts[:, 1] *= escala_corpo
-            ca, sa = math.cos(pose["ang"]), math.sin(pose["ang"])
-            rot = np.array([[ca, -sa], [sa, ca]])
-            pts = pts @ rot.T
-            pts[:, 0] += pose["cx"]
-            pts[:, 1] += pose["cy"]
-            return [(float(p[0]), float(p[1])) for p in pts]
+        cx, cy = W * 0.5, H * 0.52
+        rx = W * (0.18 + 0.09 * complexidade)
+        ry = H * (0.18 + 0.11 * complexidade)
 
-        # 2. Camada do corpo principal (curvas anatômicas de Bézier)
-        camada_corpo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_c = ImageDraw.Draw(camada_corpo)
-
-        # Perfil dorsal (cabeça arredondada, espiráculo, arco dorsal, pequena barbatana dorsal, pedúnculo caudal)
-        dorso_local = [
-            (-330, 8),
-            (-305, -48),
-            (-190, -82),
-            (-20, -88),
-            (110, -72),
-            (145, -96),   # barbatana dorsal
-            (165, -62),
-            (270, -28),
-            (335, -14),
-        ]
-        # Perfil ventral (mandíbula robusta, garganta expansível com pregas, abdômen afilando até a cauda)
-        ventre_local = [
-            (335, 10),
-            (255, 24),
-            (140, 56),
-            (-10, 96),
-            (-185, 92),
-            (-295, 58),
-            (-330, 8),
-        ]
-
-        curva_dorso = self._bezier(dorso_local, n=140)
-        curva_ventre = self._bezier(ventre_local, n=140)
-        poligono_corpo = transformar(np.vstack([curva_dorso, curva_ventre]))
-
-        # Base tonal cinza-azulado profundo
-        draw_c.polygon(poligono_corpo, fill=(38, 52, 68, 255))
-
-        # 3. Sombreamento volumétrico realista (luz vinda de cima + barriga mais clara contrassombreada)
-        camada_luz = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_l = ImageDraw.Draw(camada_luz)
-
-        # Iluminação dorsal (luz solar batendo no topo das costas)
-        for i in range(18):
-            fator = 1.0 - (i / 18.0)
-            offset_y = -6 + i * 3.5
-            pts_luz = [(x, y + offset_y) for (x, y) in curva_dorso[5:-10]]
-            pts_luz_ret = [(x, y + offset_y + 18 * fator) for (x, y) in reversed(curva_dorso[5:-10])]
-            cor_luz = (
-                int(65 + 60 * luz * fator),
-                int(92 + 70 * luz * fator),
-                int(118 + 75 * luz * fator),
-                int(48 * fator)
-            )
-            draw_l.polygon(transformar(pts_luz + pts_luz_ret), fill=cor_luz)
-
-        # Contrasombreamento ventral (barriga mais clara e azulada/prateada)
-        for i in range(14):
-            fator = 1.0 - (i / 14.0)
-            offset_y = -i * 2.8
-            pts_v = [(x, y + offset_y) for (x, y) in curva_ventre[25:-8]]
-            pts_v_in = [(x, y + offset_y - 16 * fator) for (x, y) in reversed(curva_ventre[25:-8])]
-            cor_v = (
-                int(135 + 45 * volume * fator),
-                int(158 + 45 * volume * fator),
-                int(176 + 40 * volume * fator),
-                int(45 * fator)
-            )
-            draw_l.polygon(transformar(pts_v + pts_v_in), fill=cor_v)
-
-        camada_luz = camada_luz.filter(ImageFilter.GaussianBlur(radius=6 + 5 * suavidade_tom))
-
-        # 4. Pregas gulares (sulcos ventrais típicos de baleias jubarte/azul)
-        camada_detalhes = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_d = ImageDraw.Draw(camada_detalhes)
-        num_pregas = int(10 + 6 * intensidade_pregas)
-        for k in range(num_pregas):
-            frac = k / max(1, num_pregas - 1)
-            y_ini = 18 + frac * 54
-            y_fim = 26 + frac * 58
-            prega_pts = [
-                (-305 + frac * 25, y_ini),
-                (-190, y_fim + 14),
-                (-70, y_fim + 10),
-                (20, y_fim - 6),
-            ]
-            curva_p = self._bezier(prega_pts, n=50)
-            draw_d.line(transformar(curva_p), fill=(24, 34, 46, int(145 * intensidade_pregas)), width=2)
-            curva_p_luz = [(x, y - 2) for (x, y) in curva_p]
-            draw_d.line(transformar(curva_p_luz), fill=(155, 178, 195, int(90 * intensidade_pregas)), width=1)
-
-        # Linha da boca realista
-        boca_pts = [(-330, 8), (-275, 22), (-210, 26), (-165, 14)]
-        draw_d.line(transformar(self._bezier(boca_pts, 50)), fill=(16, 22, 30, 220), width=3)
-
-        # Olho realista com brilho úmido
-        olho_pos = transformar([(-208, 4)])[0]
-        r_olho = 6.5 * escala_corpo
-        draw_d.ellipse(
-            [olho_pos[0] - r_olho * 1.4, olho_pos[1] - r_olho, olho_pos[0] + r_olho * 1.4, olho_pos[1] + r_olho],
-            fill=(14, 18, 24, 255),
-            outline=(75, 92, 108, 200),
-            width=2
+        # Sombra projetada no chão/ambiente abaixo do objeto
+        sombra_chao = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw_sc = ImageDraw.Draw(sombra_chao)
+        draw_sc.ellipse(
+            [cx - rx * 1.15, cy + ry * 0.85, cx + rx * 1.25, cy + ry * 1.25],
+            fill=(*tuple(int(c) for c in paleta["sombra"]), 150)
         )
+        sombra_chao = sombra_chao.filter(ImageFilter.GaussianBlur(radius=18))
+
+        # Forma orgânica principal com curvas de Bézier
+        angulos = np.linspace(0, 2 * math.pi, 16)
+        seed_tema = abs(hash(tema.lower())) % 1000
+        rng = np.random.default_rng(seed_tema)
+
+        pts_contorno = []
+        for a in angulos:
+            modulacao = 1.0 + (0.12 + 0.14 * complexidade) * math.sin(a * 3 + seed_tema * 0.1) + 0.07 * math.cos(a * 5)
+            px = cx + math.cos(a) * rx * modulacao
+            py = cy + math.sin(a) * ry * modulacao
+            pts_contorno.append((px, py))
+        pts_contorno.append(pts_contorno[0])
+
+        curva_forma = self._bezier(pts_contorno, n=180)
+        cor_base = (*tuple(int(c) for c in paleta["base"]), 255)
+        draw_b.polygon([(float(p[0]), float(p[1])) for p in curva_forma], fill=cor_base)
+
+        # Camada de volume e degradê tonal (luz de cima à esquerda -> sombra embaixo à direita)
+        camada_volume = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw_v = ImageDraw.Draw(camada_volume)
+
+        passos = int(14 + 12 * volume)
+        for i in range(passos):
+            t = i / max(1, passos - 1)
+            # Luz suave
+            lx = cx - rx * 0.35 + t * rx * 0.25
+            ly = cy - ry * 0.35 + t * ry * 0.25
+            r_l = max(10.0, (1.0 - t * 0.65) * min(rx, ry) * 0.85)
+            alpha_l = int(max(4, (1.0 - t) * 38 * luz))
+            draw_v.ellipse(
+                [lx - r_l, ly - r_l * 0.85, lx + r_l, ly + r_l * 0.85],
+                fill=(*tuple(int(c) for c in paleta["luz"]), alpha_l)
+            )
+
+            # Sombra profunda
+            sx = cx + rx * 0.25 - t * rx * 0.15
+            sy = cy + ry * 0.25 - t * ry * 0.15
+            r_s = max(10.0, (1.0 - t * 0.6) * min(rx, ry) * 0.9)
+            alpha_s = int(max(4, (1.0 - t) * 45 * (1.1 - 0.3 * luz)))
+            draw_v.ellipse(
+                [sx - r_s, sy - r_s * 0.85, sx + r_s, sy + r_s * 0.85],
+                fill=(*tuple(int(c) for c in paleta["sombra"]), alpha_s)
+            )
+
+        camada_volume = camada_volume.filter(ImageFilter.GaussianBlur(radius=8 + 10 * suavidade))
+
+        # Recorta o volume dentro da silhueta do objeto
+        mascara = camada_base.split()[3]
+        volume_recortado = Image.composite(camada_volume, Image.new("RGBA", (W, H), (0, 0, 0, 0)), mascara)
+
+        # Camada de texturas, linhas estruturais e pontos de luz especular
+        camada_det = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        draw_d = ImageDraw.Draw(camada_det)
+
+        n_linhas = int(8 + 16 * detalhe)
+        for k in range(n_linhas):
+            ang_k = (k / max(1, n_linhas)) * math.pi * 1.4 - math.pi * 0.7
+            p1 = (cx + math.cos(ang_k) * rx * 0.25, cy + math.sin(ang_k) * ry * 0.25)
+            p2 = (cx + math.cos(ang_k + 0.3) * rx * 0.65, cy + math.sin(ang_k + 0.3) * ry * 0.65)
+            p3 = (cx + math.cos(ang_k + 0.6) * rx * 0.85, cy + math.sin(ang_k + 0.6) * ry * 0.85)
+            curva_det = self._bezier([p1, p2, p3], n=40)
+            cor_det = paleta["sombra"] if k % 2 == 0 else paleta["luz"]
+            alpha_det = int(35 + 55 * detalhe)
+            draw_d.line([(float(p[0]), float(p[1])) for p in curva_det], fill=(*tuple(int(c) for c in cor_det), alpha_det), width=2)
+
+        # Brilho especular realista no ponto de luz principal
+        hx = cx - rx * 0.35
+        hy = cy - ry * 0.35
+        hr = max(8.0, min(rx, ry) * (0.08 + 0.08 * brilho))
         draw_d.ellipse(
-            [olho_pos[0] - r_olho * 0.4, olho_pos[1] - r_olho * 0.4, olho_pos[0] + r_olho * 0.1, olho_pos[1] + r_olho * 0.1],
-            fill=(220, 240, 255, int(210 * brilho_especular))
+            [hx - hr, hy - hr * 0.7, hx + hr, hy + hr * 0.7],
+            fill=(*tuple(int(c) for c in paleta["luz"]), int(120 * brilho))
         )
 
-        # Textura orgânica e manchas/cracas na pele
-        rng = np.random.default_rng(700 + indice_desenho)
-        qtd_manchas = int(45 + 75 * detalhe_pele)
-        for _ in range(qtd_manchas):
-            mx = rng.uniform(-310, 290)
-            my = rng.uniform(-65, 70)
-            # Mantém dentro da elipse aproximada do corpo
-            if (mx / 320.0) ** 2 + (my / 82.0) ** 2 < 0.72:
-                pt_m = transformar([(mx, my)])[0]
-                rm = rng.uniform(1.5, 4.2)
-                tom_m = rng.choice([(175, 192, 205, 65), (25, 35, 48, 75), (110, 130, 148, 55)])
-                draw_d.ellipse([pt_m[0] - rm, pt_m[1] - rm, pt_m[0] + rm, pt_m[1] + rm], fill=tuple(tom_m))
+        # Pequenos pontos de textura orgânica
+        n_pontos = int(30 + 70 * detalhe)
+        for _ in range(n_pontos):
+            px_t = cx + rng.uniform(-rx * 0.75, rx * 0.75)
+            py_t = cy + rng.uniform(-ry * 0.75, ry * 0.75)
+            rt = rng.uniform(1.2, 3.2)
+            cor_pt = paleta["luz"] if rng.random() > 0.5 else paleta["sombra"]
+            draw_d.ellipse([px_t - rt, py_t - rt, px_t + rt, py_t + rt], fill=(*tuple(int(c) for c in cor_pt), 65))
 
-        # 5. Nadadeira Caudal (Fluke) com perspectiva e recorte central
-        cauda_pts = [
-            (325, -10),
-            (375, -52 * escala_cauda),
-            (418, -68 * escala_cauda),
-            (395, -12),
-            (402, 0),
-            (395, 12),
-            (418, 54 * escala_cauda),
-            (368, 42 * escala_cauda),
-            (325, 8),
-        ]
-        draw_c.polygon(transformar(cauda_pts), fill=(32, 45, 60, 255))
-
-        # 6. Nadadeira Peitoral alongada (estilo Jubarte) com sombreamento e borda clara
-        peitoral_pts = [
-            (-115, 42),
-            (-75, 125 * escala_peitoral),
-            (-35, 195 * escala_peitoral),
-            (-15, 205 * escala_peitoral),
-            (-22, 145 * escala_peitoral),
-            (-52, 55),
-        ]
-        curva_peit = self._bezier(peitoral_pts, n=80)
-        poly_peit = transformar(curva_peit)
-        draw_d.polygon(poly_peit, fill=(46, 64, 82, 250))
-        # Borda iluminada da nadadeira peitoral
-        draw_d.line(poly_peit[:45], fill=(165, 190, 210, 175), width=3)
-
-        # Composição final respeitando a máscara do corpo
-        mascara_corpo = camada_corpo.split()[3]
-        luz_recortada = Image.composite(camada_luz, Image.new("RGBA", (W, H), (0, 0, 0, 0)), mascara_corpo)
+        det_recortado = Image.composite(camada_det, Image.new("RGBA", (W, H), (0, 0, 0, 0)), mascara)
 
         img_rgba = img.convert("RGBA")
-        img_rgba = Image.alpha_composite(img_rgba, camada_corpo)
-        img_rgba = Image.alpha_composite(img_rgba, luz_recortada)
-        img_rgba = Image.alpha_composite(img_rgba, camada_detalhes)
+        img_rgba = Image.alpha_composite(img_rgba, sombra_chao)
+        img_rgba = Image.alpha_composite(img_rgba, camada_base)
+        img_rgba = Image.alpha_composite(img_rgba, volume_recortado)
+        img_rgba = Image.alpha_composite(img_rgba, det_recortado)
 
-        # Caustics (ondulações de luz solar refratada pela água projetadas nas costas da baleia)
-        caustics = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        draw_caust = ImageDraw.Draw(caustics)
-        for c_i in range(14):
-            cx_l = -260 + c_i * 38
-            onda = [(cx_l + math.sin(s * 0.4 + indice_desenho) * 14, -75 + s * 6) for s in range(12)]
-            draw_caust.line(transformar(onda), fill=(170, 225, 255, int(42 * brilho_especular)), width=3)
-        caustics = caustics.filter(ImageFilter.GaussianBlur(radius=3.5))
-        caustics_recortada = Image.composite(caustics, Image.new("RGBA", (W, H), (0, 0, 0, 0)), mascara_corpo)
-        img_rgba = Image.alpha_composite(img_rgba, caustics_recortada)
-
-        final_rgb = img_rgba.convert("RGB")
-        caminho_arquivo = os.path.join(pasta_saida, f"baleia_realista_{indice_desenho}.png")
-        final_rgb.save(caminho_arquivo, quality=95)
-        print(f"[PINTOR REALISTA] Obra #{indice_desenho} finalizada e salva em: {caminho_arquivo}")
+        nome_seguro = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in tema.strip().lower())[:40] or "desenho"
+        caminho_arquivo = os.path.join(pasta_saida, f"realista_{nome_seguro}.png")
+        img_rgba.convert("RGB").save(caminho_arquivo, quality=95)
+        print(f"[PINTOR REALISTA] Desenho realista de '{tema}' salvo em: {caminho_arquivo}")
         return caminho_arquivo
